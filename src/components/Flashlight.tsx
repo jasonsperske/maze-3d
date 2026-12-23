@@ -1,113 +1,64 @@
-import { useRef, useEffect } from 'react';
-import { useThree, useFrame } from '@react-three/fiber';
-import { SpotLight, Vector3 } from 'three';
+import { useCallback, useEffect, useRef } from "react";
+import { useThree } from "@react-three/fiber";
+import { MathUtils, Vector3 } from "three";
+import { FlashlightBeam } from "./FlashlightBeam";
 
-interface FlashlightProps {
-  intensityMultiplier?: number;
-}
+// Held low and to the right, so the beam throws shadows the eye can see.
+const HOLD = new Vector3(0.24, -0.26, -0.1);
 
-export function Flashlight({ intensityMultiplier = 1 }: FlashlightProps = {}) {
-  const spotLightRef = useRef<SpotLight>(null);
-  const innerSpotLightRef = useRef<SpotLight>(null);
+/** Desktop flashlight: follows the cursor, or the view while the mouse is captured. */
+export function Flashlight() {
   const { camera, gl } = useThree();
-  const isPointerLockedRef = useRef(false);
-  const flashlightOffsetRef = useRef(new Vector3(0, 0, -1)); // Offset from camera direction
+  const isPointerLocked = useRef(false);
+  const cursorDirection = useRef(new Vector3(0, 0, -1)); // camera space
+  const smoothed = useRef<Vector3 | null>(null);
+  const time = useRef(0);
 
   useEffect(() => {
     const handlePointerLockChange = () => {
-      isPointerLockedRef.current = document.pointerLockElement === document.body;
+      isPointerLocked.current = document.pointerLockElement === document.body;
     };
-
     const handleMouseMove = (event: MouseEvent) => {
-      if (!spotLightRef.current) return;
-
-      // Only update flashlight offset when pointer is NOT locked
-      if (!isPointerLockedRef.current) {
-        // Calculate mouse direction relative to camera
-        const x = (event.clientX / window.innerWidth) * 2 - 1;
-        const y = -(event.clientY / window.innerHeight) * 2 + 1;
-
-        const mouseVector = new Vector3(x, y, 0.5);
-        mouseVector.unproject(camera);
-        
-        const mouseDirection = mouseVector.sub(camera.position).normalize();
-        
-        // Get camera's forward direction
-        const cameraDirection = new Vector3();
-        camera.getWorldDirection(cameraDirection);
-        
-        // Calculate the offset from camera direction to mouse direction
-        // This maintains the relative aiming when camera rotates
-        const cameraQuaternion = camera.quaternion.clone().invert();
-        const localMouseDirection = mouseDirection.clone().applyQuaternion(cameraQuaternion);
-        flashlightOffsetRef.current.copy(localMouseDirection);
-      }
-      // When pointer is locked, no offset needed (flashlight follows camera exactly)
+      if (isPointerLocked.current) return;
+      cursorDirection.current
+        .set(
+          (event.clientX / window.innerWidth) * 2 - 1,
+          -(event.clientY / window.innerHeight) * 2 + 1,
+          0.5
+        )
+        .applyMatrix4(camera.projectionMatrixInverse)
+        .normalize();
     };
 
-    document.addEventListener('pointerlockchange', handlePointerLockChange);
-    gl.domElement.addEventListener('mousemove', handleMouseMove);
-    
+    document.addEventListener("pointerlockchange", handlePointerLockChange);
+    gl.domElement.addEventListener("mousemove", handleMouseMove);
     return () => {
-      document.removeEventListener('pointerlockchange', handlePointerLockChange);
-      gl.domElement.removeEventListener('mousemove', handleMouseMove);
+      document.removeEventListener("pointerlockchange", handlePointerLockChange);
+      gl.domElement.removeEventListener("mousemove", handleMouseMove);
     };
   }, [camera, gl]);
 
-  useFrame(() => {
-    if (!spotLightRef.current) return;
+  const aim = useCallback(
+    (position: Vector3, direction: Vector3, delta: number) => {
+      time.current += delta;
+      position.copy(HOLD).applyQuaternion(camera.quaternion).add(camera.position);
 
-    // Position flashlight slightly below and forward from camera (like being held)
-    const positionOffset = new Vector3(0, -0.3, 0.2);
-    const flashlightPosition = camera.position.clone().add(positionOffset);
-    spotLightRef.current.position.copy(flashlightPosition);
+      if (isPointerLocked.current) camera.getWorldDirection(direction);
+      else direction.copy(cursorDirection.current).applyQuaternion(camera.quaternion);
 
-    let flashlightDirection: Vector3;
+      // Converge on what the eye is looking at rather than running parallel to it
+      direction.multiplyScalar(6).add(camera.position).sub(position).normalize();
 
-    if (isPointerLockedRef.current) {
-      // When pointer locked, flashlight follows camera direction exactly
-      flashlightDirection = new Vector3();
-      camera.getWorldDirection(flashlightDirection);
-    } else {
-      // When pointer not locked, apply the stored offset to current camera direction
-      // This makes the flashlight rotate with the camera but maintain mouse aiming
-      flashlightDirection = flashlightOffsetRef.current.clone().applyQuaternion(camera.quaternion);
-    }
-
-    const target = flashlightPosition.clone().add(flashlightDirection.multiplyScalar(10));
-    spotLightRef.current.target.position.copy(target);
-    spotLightRef.current.target.updateMatrixWorld();
-
-    // Inner hotspot beam shares position and direction
-    if (innerSpotLightRef.current) {
-      innerSpotLightRef.current.position.copy(flashlightPosition);
-      innerSpotLightRef.current.target.position.copy(target);
-      innerSpotLightRef.current.target.updateMatrixWorld();
-    }
-  });
-
-  return (
-    <>
-      <spotLight
-        ref={spotLightRef}
-        intensity={50 * intensityMultiplier}
-        angle={Math.PI / 6 * Math.max(0.2, Math.min(2, intensityMultiplier))}
-        penumbra={0.5}
-        distance={30}
-        decay={2}
-        castShadow
-        color="#ffffff"
-      />
-      <spotLight
-        ref={innerSpotLightRef}
-        intensity={100 * intensityMultiplier}
-        angle={Math.PI / 32 * Math.max(0.2, Math.min(2, intensityMultiplier))}
-        penumbra={0.6}
-        distance={60}
-        decay={1}
-        castShadow={false}
-        color="#ffffff"
-      />
-    </>
+      // The wrist trails the eyes a little, and is never perfectly still
+      if (!smoothed.current) smoothed.current = direction.clone();
+      smoothed.current.lerp(direction, 1 - Math.exp(-MathUtils.clamp(delta, 0, 0.1) * 14)).normalize();
+      direction.copy(smoothed.current);
+      direction.x += Math.sin(time.current * 1.3) * 0.0035;
+      direction.y += Math.sin(time.current * 1.9 + 1) * 0.0045;
+      direction.normalize();
+    },
+    [camera]
   );
+
+  return <FlashlightBeam aim={aim} />;
 }

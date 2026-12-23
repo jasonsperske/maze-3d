@@ -8,6 +8,7 @@ import type {
   NormalMapSpec,
   NormalNoiseTextureSpec,
   NoiseScale,
+  SurfaceTextureSpec,
 } from "../types/LevelConfig";
 import { makePerlin, makeFbm, makeWorley } from "./noise";
 
@@ -25,7 +26,10 @@ function makeSampler(algorithm: NoiseAlgorithm, seed: number, scale: NoiseScale)
   return makeWorley(seed, sx);
 }
 
-export async function loadTextureFromSpec(spec: TextureSpec): Promise<THREE.Texture> {
+// GPU-rendered "surface" specs are handled by render/surfaceTextures instead.
+export type CanvasTextureSpec = Exclude<TextureSpec, SurfaceTextureSpec>;
+
+export async function loadTextureFromSpec(spec: CanvasTextureSpec): Promise<THREE.Texture> {
   let tex: THREE.Texture;
   if (spec.type === "image") tex = await loadImageTexture(spec);
   else if (spec.type === "noise") tex = generateNoiseTexture(spec);

@@ -7,15 +7,17 @@ import { Maze3D } from "./Maze3D";
 import { FirstPersonController } from "./FirstPersonController";
 import { Flashlight } from "./Flashlight";
 import { RightControllerFlashlight, RightHandFlashlight } from "./HandFlashlight";
-import { FlashlightIntensityContext } from "../hooks/useFlashlightIntensity";
-import { CeilingLights } from "./CeilingLights";
+import { FlashlightContext } from "../hooks/useFlashlight";
+import { buildMazeLayout } from "../render/mazeLayout";
+import { makeSeededRandom } from "../utils/seededRandom";
 import { storeMazeData, listMazeDoors } from "../utils/doorUtils";
 import { apiDoorCollision } from "../handlers/apiDoorCollision";
 import { type DoorCollisionContext } from "../handlers/types";
 import { type LevelConfig } from "../types/LevelConfig";
-import { getShaderComponent } from "../shaders";
+import { PostEffects } from "../shaders/PostEffects";
 import { type ParsedMap, directionToRotationY } from "../utils/asciiMapParser";
 import { placeLights } from "../utils/lightPlacement";
+import { carveChambers } from "../utils/chambers";
 import { applyOpenPlan, type Pillar } from "../utils/openPlan";
 
 interface MazeGameProps {
@@ -39,18 +41,6 @@ function seedFromString(s: string): number {
   return h;
 }
 
-// Shared seeded random helper (same algorithm used throughout the project)
-function makeSeededRandom(seed: number): () => number {
-  const mask = 0xffffffff;
-  let m_z = (36969 * (seed & 65535) + (seed >> 16)) & mask;
-  let m_w = (18000 * (seed & 65535) + (seed >> 16)) & mask;
-  return () => {
-    m_z = (36969 * (m_z & 65535) + (m_z >> 16)) & mask;
-    m_w = (18000 * (m_w & 65535) + (m_w >> 16)) & mask;
-    return (((m_z << 16) + (m_w & 65535)) >>> 0) / 4294967296;
-  };
-}
-
 // Rendered only outside a headset: the post-processing composer and the
 // head-mounted flashlight both assume a single flat framebuffer under our
 // control, which is exactly what WebXR takes away.
@@ -70,6 +60,14 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
   );
 
   const [vrSupported, setVrSupported] = useState(false);
+
+  // The instructions get out of the way while the mouse is captured.
+  const [isPlaying, setIsPlaying] = useState(false);
+  useEffect(() => {
+    const update = () => setIsPlaying(document.pointerLockElement === document.body);
+    document.addEventListener("pointerlockchange", update);
+    return () => document.removeEventListener("pointerlockchange", update);
+  }, []);
 
   // The right hand holds the flashlight; the left keeps its model but drops the
   // pointer rays, since nothing in the maze is clickable.
@@ -180,8 +178,8 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
     };
   }, [forceReload, seedProp, mapName, mapData]);
 
-  const { maze, pillars } = useMemo(() => {
-    if (mapData) return { maze: mapData.grid, pillars: [] as Pillar[] };
+  const { maze, pillars, ceilings } = useMemo(() => {
+    if (mapData) return { maze: mapData.grid, pillars: [] as Pillar[], ceilings: undefined };
 
     const generator = new MazeGenerator(25, 25, seed);
     const grid = generator.generate();
@@ -206,12 +204,13 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
       });
     }
 
+    const ceilings = config.chambers && carveChambers(grid, seed ^ 0xca11, config.chambers);
     const pillars = config.openPlan
       ? applyOpenPlan(grid, seed ^ 0xb00c, config.openPlan, cellSize)
       : [];
 
-    return { maze: grid, pillars };
-  }, [seed, mapData, config.widerRooms, config.widerRoomFrequency, config.openPlan]);
+    return { maze: grid, pillars, ceilings };
+  }, [seed, mapData, config.widerRooms, config.widerRoomFrequency, config.openPlan, config.chambers]);
 
   const [playerPosition, setPlayerPosition] = useState(initialPosition);
 
@@ -316,8 +315,8 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
     }
   }, []);
 
-  // Use the same placement util that CeilingLights uses so proximity tracking
-  // (and therefore the flashlight fade) stays in sync with what's drawn.
+  // One placement drives the drawn fixtures, the light bake and the proximity
+  // tracking behind the post effects.
   const lightFixtures = useMemo(
     () =>
       placeLights(
@@ -328,13 +327,28 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
         config.lightStyle ?? "ceiling-pendant",
         config.lightSpacing,
         mapData?.lights,
-        config.lightGrid
-      ),
-    [maze, cellSize, wallHeight, seed, config.lightStyle, config.lightSpacing, config.lightGrid, mapData]
+        config.lightGrid,
+        config.flickerFrequency,
+        config.deadLightFrequency
+      ).filter((f) => !ceilings?.has(`${f.cell.x},${f.cell.z}`)),
+    [
+      maze, cellSize, wallHeight, seed, config.lightStyle, config.lightSpacing, config.lightGrid,
+      config.flickerFrequency, config.deadLightFrequency, mapData, ceilings,
+    ]
+  );
+
+  const layout = useMemo(
+    () => buildMazeLayout(maze, cellSize, wallHeight, seed, config, pillars, mapData?.doors, ceilings),
+    [maze, cellSize, wallHeight, seed, config, pillars, mapData, ceilings]
+  );
+
+  const flashlight = useMemo(
+    () => ({ intensity: flashlightIntensity, layout, bounceColor: config.wallColor, spill: config.flashlightSpill ?? 0 }),
+    [flashlightIntensity, layout, config.wallColor, config.flashlightSpill]
   );
 
   const lightPositions = useMemo(
-    () => lightFixtures.map((f) => f.position),
+    () => lightFixtures.filter((f) => f.state !== "dead").map((f) => f.position),
     [lightFixtures]
   );
 
@@ -503,57 +517,47 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
       }}
     >
       <Canvas
+        shadows
+        dpr={[1, 2]}
         camera={{
           position: [initialPosition.x, initialPosition.y, initialPosition.z],
           fov: 75,
+          near: 0.05,
+          far: 200,
         }}
         gl={{
           antialias: true,
+          powerPreference: "high-performance",
+          // Only used in a headset; on desktop PostEffects tone-maps instead.
           toneMapping: ACESFilmicToneMapping,
-          toneMappingExposure: 1.1,
+          toneMappingExposure: config.exposure ?? 1,
         }}
         style={{ width: "100%", height: "100%" }}
       >
-        <FlashlightIntensityContext.Provider value={flashlightIntensity}>
+        <color attach="background" args={["#000000"]} />
+        <FlashlightContext.Provider value={flashlight}>
           <XR store={xrStore}>
             <IfInSessionMode deny={DESKTOP_ONLY}>
-              {(() => {
-                if (!config.shader) return null;
-                const ShaderEffect = getShaderComponent(config.shader);
-                return ShaderEffect ? (
-                  <ShaderEffect proximityRef={proximityRef} options={config.shaderOptions} />
-                ) : null;
-              })()}
-              <Flashlight intensityMultiplier={flashlightIntensity} />
+              <PostEffects
+                look={config.shader}
+                proximityRef={proximityRef}
+                options={config.shaderOptions}
+                exposure={config.exposure}
+                bloom={config.bloom}
+              />
+              {flashlightIntensity > 0 && <Flashlight />}
             </IfInSessionMode>
             {config.fog && (
               <fogExp2 attach="fog" args={[config.fog.color, config.fog.density]} />
             )}
-            <ambientLight intensity={config.ambientLight} />
-            <CeilingLights
-              maze={maze}
-              cellSize={cellSize}
-              wallHeight={wallHeight}
-              seed={seed}
-              lightSpacing={config.lightSpacing}
-              lightStyle={config.lightStyle ?? "ceiling-pendant"}
-              lightGrid={config.lightGrid}
-              explicitLights={mapData?.lights}
-            />
-            <Maze3D
-              maze={maze}
-              cellSize={cellSize}
-              wallHeight={wallHeight}
-              seed={seed}
-              config={config}
-              pillars={pillars}
-              explicitDoors={mapData?.doors}
-              onDoorCollision={handleDoorCollision}
-            />
+            {/* Lights the VR hands and controllers; the maze brings its own. */}
+            <ambientLight intensity={0.5 + config.ambientLight} />
+            <Maze3D layout={layout} fixtures={lightFixtures} seed={seed} config={config} />
             <FirstPersonController
               maze={maze}
               cellSize={cellSize}
               pillars={pillars}
+              doors={layout.doors}
               position={playerPosition}
               initialRotation={initialRotation}
               onPositionChange={handlePositionChange}
@@ -561,7 +565,7 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
               onDoorCollision={handleDoorCollision}
             />
           </XR>
-        </FlashlightIntensityContext.Provider>
+        </FlashlightContext.Provider>
       </Canvas>
 
       <div
@@ -573,6 +577,9 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
           fontFamily: "Arial, sans-serif",
           fontSize: "14px",
           zIndex: 100,
+          textShadow: "0 1px 4px rgba(0, 0, 0, 0.8)",
+          opacity: isPlaying ? 0 : 0.85,
+          transition: "opacity 0.6s",
         }}
       >
         <div>Use WASD or arrow keys to move</div>

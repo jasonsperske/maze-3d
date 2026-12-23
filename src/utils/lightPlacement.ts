@@ -1,5 +1,6 @@
 import { type MazeCell } from "./mazeGenerator";
 import { type LightStyle } from "../types/LevelConfig";
+import { makeSeededRandom } from "./seededRandom";
 
 // One light fixture in world space. `kind` selects the renderer; spotlight-shaped
 // kinds carry a unit-ish direction vector pointing at where the cone should aim.
@@ -7,24 +8,17 @@ import { type LightStyle } from "../types/LevelConfig";
 type Vec3 = { x: number; y: number; z: number };
 type Cell = { x: number; z: number };
 
-export type LightFixture =
+// Flickering fixtures share one of two animated channels in the light bake.
+export type FixtureState = "steady" | "flicker-a" | "flicker-b" | "dead";
+
+export type LightFixture = { state: FixtureState } & (
   | { kind: "ceiling-pendant"; cell: Cell; position: Vec3 }
   | { kind: "fluorescent";     cell: Cell; position: Vec3 }
   | { kind: "floor-lamp";      cell: Cell; position: Vec3; direction: Vec3 }
   | { kind: "corner-spot";     cell: Cell; position: Vec3; direction: Vec3 }
   | { kind: "wall-sconce";     cell: Cell; position: Vec3; direction: Vec3 }
-  | { kind: "ceiling-sconce";  cell: Cell; position: Vec3 };
-
-function makeSeededRandom(seed: number): () => number {
-  const mask = 0xffffffff;
-  let m_z = (36969 * (seed & 65535) + (seed >> 16)) & mask;
-  let m_w = (18000 * (seed & 65535) + (seed >> 16)) & mask;
-  return () => {
-    m_z = (36969 * (m_z & 65535) + (m_z >> 16)) & mask;
-    m_w = (18000 * (m_w & 65535) + (m_w >> 16)) & mask;
-    return (((m_z << 16) + (m_w & 65535)) >>> 0) / 4294967296;
-  };
-}
+  | { kind: "ceiling-sconce";  cell: Cell; position: Vec3 }
+);
 
 // Decide which cells host a light, then for "explorer" pick a fixture variant
 // per cell (corner spotlight if the cell has a viable interior corner,
@@ -39,10 +33,21 @@ export function placeLights(
   spacing: number,
   explicitCells?: Set<string>,
   // Exact stride grid: no jitter, no dead-end skipping — office regularity.
-  regular = false
+  regular = false,
+  flickerFrequency = 0.08,
+  deadFrequency = 0
 ): LightFixture[] {
   const out: LightFixture[] = [];
+  if (style === "none") return out;
   const random = makeSeededRandom(seed);
+  // Separate stream so fixture health never disturbs where fixtures go.
+  const stateRandom = makeSeededRandom(seed ^ 0x1a47);
+  const nextState = (): FixtureState => {
+    const roll = stateRandom();
+    const channel = stateRandom() < 0.5 ? "flicker-a" : "flicker-b";
+    if (roll < deadFrequency) return "dead";
+    return roll < deadFrequency + flickerFrequency ? channel : "steady";
+  };
 
   const cells: Array<{ x: number; z: number }> = [];
   if (explicitCells) {
@@ -100,10 +105,12 @@ export function placeLights(
   for (const { x, z } of cells) {
     const cx = x * cellSize + cellSize / 2;
     const cz = z * cellSize + cellSize / 2;
+    const state = nextState();
 
     if (style === "ceiling-pendant" || style === "fluorescent") {
       out.push({
         kind: style,
+        state,
         cell: { x, z },
         position: { x: cx, y: wallHeight - 0.3, z: cz },
       });
@@ -124,7 +131,8 @@ export function placeLights(
       if (mounts.length === 0 || wantCeiling) {
         out.push({
           kind: "ceiling-sconce",
-          cell: { x, z },
+          state,
+        cell: { x, z },
           position: { x: cx, y: wallHeight - 0.16, z: cz },
         });
         continue;
@@ -133,6 +141,7 @@ export function placeLights(
       const inset = 0.28; // shade sits just off the wall face
       out.push({
         kind: "wall-sconce",
+        state,
         cell: { x, z },
         position: {
           x: cx + m.nx * (cellSize / 2 - inset),
@@ -164,6 +173,7 @@ export function placeLights(
       const len = Math.hypot(dirX, dirZ);
       out.push({
         kind: "corner-spot",
+        state,
         cell: { x, z },
         position: { x: cornerX, y: cornerY, z: cornerZ },
         direction: {
@@ -180,6 +190,7 @@ export function placeLights(
       const tilt = random() * Math.PI * 2;
       out.push({
         kind: "floor-lamp",
+        state,
         cell: { x, z },
         position: { x: cx + offsetX, y: 0.18, z: cz + offsetZ },
         direction: {
