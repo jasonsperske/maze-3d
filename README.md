@@ -38,7 +38,7 @@ I stood in a doorway for a while after that. On the monitor I had *noticed* that
 - **First-person controls** - WASD/arrow keys for movement, mouse for looking
 - **Flashlight system** - Mouse-controlled beam that follows your cursor or points forward when mouse is captured
 - **Collision detection** - Proper wall collision with smooth movement
-- **Atmospheric lighting** - Sparse ceiling lights with subtle flickering effects
+- **Atmospheric lighting** - Ray-traced at load: soft shadows, bounced light, failing tubes, and light that stays in the room it belongs to
 - **WebXR / VR** - "Enter VR" on any headset that supports it: left thumbstick walks and strafes, right thumbstick turns your body, and the flashlight is held in your right hand
 
 ### 🚪 Door System
@@ -133,21 +133,63 @@ Navigate to `/level/<name>` — for example `/level/1` loads `public/static/leve
 | `floorColor` | CSS color | `#444444` | Floor color |
 | `ceilingColor` | CSS color | `#222222` | Ceiling color |
 | `doorFrequency` | 0–1 | `0.1` | Probability that any given wall spawns a door |
-| `ambientLight` | number | `0.05` | Three.js ambient light intensity — `0` is pitch black, `1` is fully lit |
+| `ambientLight` | number | `0.05` | Base light level, darkened in corners by the light bake — `0` is pitch black |
+| `lightIntensity` | number | `1` | Brightness multiplier for every fixture |
+| `flickerFrequency` | 0–1 | `0.08` | Fraction of fixtures that stutter |
+| `deadLightFrequency` | 0–1 | `0` | Fraction of fixtures that are burnt out |
+| `haze` | number | `0` | How strongly lit air glows; try `0.02`–`0.05` |
+| `exposure` / `bloom` | number | `1` | Post-processing multipliers |
+| `shader` | string | — | `"film"` or `"vhs"`; anything else gets a clean grade |
 | `lightSpacing` | integer | `8` | Base cell stride between ceiling lights; higher means fewer, dimmer levels |
 | `halfHeightPartitions` | boolean | `false` | When true, some walls are rendered at half the normal height — the camera can see over them but the player cannot walk through |
 | `halfHeightColor` | CSS color | `#555555` | Color of half-height partition walls |
 | `halfHeightFrequency` | 0–1 | `0.3` | Fraction of eligible (non-door) walls that become half-height partitions |
 | `widerRooms` | boolean | `false` | When true, some internal walls are removed after maze generation to create larger open areas |
 | `widerRoomFrequency` | 0–1 | `0.2` | Probability that each internal wall is removed when `widerRooms` is enabled |
+| `lightStyle` | string | — | Fixture type; `"none"` leaves the flashlight as the only light |
+| `flashlightSpill` | number | `0` | Light scattered around the beam, enough to see the few metres around you |
+| `chambers` | list | — | Tall, unlit rooms: `{ "count": 2, "size": [8, 11], "height": 32 }`, size in cells, height in metres. List the biggest first |
+| `carvings` | 0–1 | `0` | Chance that a wall face carries blind doorways, ribs or bosses, many left half cut |
+| `doorStyle` | object | — | `{ "color", "plain", "glow" }` — `plain` drops the panels, `glow` is the fraction lit from behind |
+
+### Surface materials
+
+`wallTexture`, `floorTexture` and `ceilingTexture` accept a `surface` spec: a
+material drawn on the GPU at load, with matching bumps and roughness.
+
+```json
+"wallTexture": {
+  "type": "surface",
+  "material": "damask",
+  "colors": ["#7d7a58", "#a59a68", "#5a4a30"],
+  "tileSize": 3.2,
+  "cells": [8, 7],
+  "wear": 0.55
+}
+```
+
+| Field | Description |
+|---|---|
+| `material` | `wallpaper`, `damask`, `carpet`, `ceiling-tile`, `planks`, `brick`, `flagstone`, `plaster`, `tile`, `concrete`, `slate` |
+| `colors` | Base, secondary (ink, second board, bare substrate), stain (mortar for brick and flagstone) |
+| `tileSize` | Metres per repeat. On walls, use the wall height so grime settles at the skirting |
+| `cells` | Motifs, boards or tiles per repeat |
+| `wear` | `0` pristine – `1` derelict |
+
+Leave the matching `*Color` at `#ffffff` or it will tint the material. A floor
+with `floorRoughness` below `0.75` also picks up reflections. The older `noise`,
+`layered-noise`, `grid` and `image` specs still work.
 
 ### Bundled examples
 
 | Level | URL | Description |
 |---|---|---|
-| `0` | `/` and `/level/0` | Backrooms — sickly yellow walls, bright fluorescent lighting, frequent ceiling lights, open areas via `widerRooms` |
-| `1` | `/level/1` | Default — grey walls, dim ambient light, sparse ceiling lights |
-| `2` | `/level/2` | Dark dungeon — dim ambient light, brown stone walls, half-height partition barriers, VHS shader |
+| `0` | `/level/0/house` | Backrooms — yellow paper, damp carpet, a grid of fluorescents, some of them dying |
+| `1` | `/level/1/ash-tree-lane` | After *House of Leaves* — blank grey slate, partly carved, no light but yours, and halls whose ceilings the beam never reaches |
+| `2` | `/level/2/vhs` | Dungeon — stone blocks, wet flagstones, half-height walls, on tape |
+| `3` | `/level/3/plaster` | Peeling plaster lit by dropped lanterns |
+| `4` | `/level/4/pt` | A hallway — wall sconces over polished checkerboard |
+| `5` | `/level/5/staufs-house` | Stauf's House — green damask, floorboards, pendant lamps, pictures |
 
 ## Architecture
 
@@ -165,11 +207,17 @@ Procedural maze generation using:
 - Recursive backtracking algorithm for maze creation
 - Smart starting position selection
 
-#### `Maze3D.tsx`
-3D maze rendering including:
-- Wall geometry with proper collision boundaries  
-- Door placement with visual frames
-- Floor and ceiling meshes
+#### `Maze3D.tsx` and `src/render/`
+The maze and its light. Everything static is built once:
+- `mazeLayout.ts` resolves the grid into unique wall segments and doors
+- `mazeGeometry.ts` / `fixtures.ts` merge walls, trim, doors and lamps into
+  blocks of 5×5 cells, so a view takes tens of draw calls rather than thousands
+- `surfaceTextures.ts` draws the wall, floor and ceiling materials on the GPU
+- `lightmapBaker.ts` ray-traces area-light shadows and two bounces of indirect
+  light against the wall grid, a few passes per frame, into a lightmap. Lamps
+  are free at runtime, however many a level has
+- `mazeMaterial.ts` feeds that lightmap to `MeshStandardMaterial`, adding floor
+  reflections and light hanging in the air
 
 #### `FirstPersonController.tsx`
 Player movement system featuring:
@@ -188,16 +236,13 @@ points where the player aims rather than where they look. Registered as the
 right-hand implementation on the XR store in `MazeGame.tsx`.
 
 #### `Flashlight.tsx`
-Dynamic lighting component:
-- Mouse-following spotlight when cursor is free
-- Forward-pointing light when mouse is captured
-- Realistic light falloff and shadows
+The desktop flashlight: follows the cursor when it is free, the view when it is
+captured. `FlashlightBeam.tsx` is the light itself, shared with VR: one
+shadow-casting spotlight, plus a dim glow where the beam lands.
 
-#### `CeilingLights.tsx`
-Atmospheric lighting with:
-- Sparse light placement for creepy ambiance
-- Subtle flickering effects
-- Smart positioning to avoid enclosed areas
+#### `src/shaders/PostEffects.tsx`
+Desktop only: HDR, bloom, tone mapping and the film / VHS looks. If frames run
+long it lowers the 3D resolution until they don't; the final pass stays sharp.
 
 ### Utilities
 
@@ -218,21 +263,11 @@ const wallHeight = 3;   // Height of walls
 ```
 
 ### Door Frequency
-```typescript
-// In Maze3D.tsx, adjust door spawn rate:
-const hasDoor = random() < 0.1; // 10% chance, change to 0.05 for 5%, etc.
-```
+Set `doorFrequency` in the level file.
 
 ### Lighting
-```typescript
-// In App.tsx, adjust ambient lighting:
-<ambientLight intensity={0.05} /> // Lower = darker, higher = brighter
-
-// In CeilingLights.tsx, modify light placement:
-for (let x = 0; x < maze.length; x += 8 + Math.floor(Math.random() * 5)) {
-  // Change the 8 to adjust light spacing
-}
-```
+Set per level — see the config reference above. Fixture shapes, colours and
+brightness live in `src/render/fixtures.ts`.
 
 ### Movement Speed
 ```typescript

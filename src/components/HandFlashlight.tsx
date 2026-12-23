@@ -1,56 +1,31 @@
-import { Suspense, useEffect, useRef } from "react";
+import { Suspense, useCallback, useRef } from "react";
+import { createPortal, useThree } from "@react-three/fiber";
 import { XRControllerModel, XRHandModel } from "@react-three/xr";
-import { Object3D, SpotLight } from "three";
-import { useFlashlightIntensity } from "../hooks/useFlashlightIntensity";
+import { type Group, Quaternion, Vector3 } from "three";
+import { FlashlightBeam } from "./FlashlightBeam";
+
+const handRotation = new Quaternion();
 
 /**
- * The beam itself, aimed down -Z of whatever space its parent provides. Mounted
- * under the right controller so the light goes where the player points it
- * rather than where they happen to be looking.
+ * The flashlight held in the right hand: aimed down -Z of whatever space its
+ * parent provides, so the light goes where the player points it rather than
+ * where they happen to be looking.
  */
-function FlashlightBeam() {
-  const intensityMultiplier = useFlashlightIntensity();
-  const targetRef = useRef<Object3D>(null);
-  const outerRef = useRef<SpotLight>(null);
-  const innerRef = useRef<SpotLight>(null);
-
-  useEffect(() => {
-    // A spotLight shines at its `target`, which defaults to a detached Object3D
-    // parked at the world origin — leave it alone and the beam points at 0,0,0
-    // forever. Re-aim both cones at a child of the hand.
-    const target = targetRef.current;
-    if (target == null) return;
-    if (outerRef.current) outerRef.current.target = target;
-    if (innerRef.current) innerRef.current.target = target;
+function HeldFlashlight() {
+  const grip = useRef<Group>(null);
+  const scene = useThree((s) => s.scene);
+  const aim = useCallback((position: Vector3, direction: Vector3) => {
+    if (!grip.current) return;
+    grip.current.updateWorldMatrix(true, false);
+    grip.current.getWorldPosition(position);
+    direction.set(0, 0, -1).applyQuaternion(grip.current.getWorldQuaternion(handRotation));
   }, []);
-
-  // Same falloff curve as the desktop flashlight so `letThereBeLight(n)` reads
-  // identically in and out of the headset.
-  const angleScale = Math.max(0.2, Math.min(2, intensityMultiplier));
 
   return (
     <>
-      <object3D ref={targetRef} position={[0, 0, -10]} />
-      <spotLight
-        ref={outerRef}
-        intensity={50 * intensityMultiplier}
-        angle={(Math.PI / 6) * angleScale}
-        penumbra={0.5}
-        distance={30}
-        decay={2}
-        castShadow
-        color="#ffffff"
-      />
-      <spotLight
-        ref={innerRef}
-        intensity={100 * intensityMultiplier}
-        angle={(Math.PI / 32) * angleScale}
-        penumbra={0.6}
-        distance={60}
-        decay={1}
-        castShadow={false}
-        color="#ffffff"
-      />
+      <group ref={grip} />
+      {/* The beam works in world space, so it can't live under the hand. */}
+      {createPortal(<FlashlightBeam aim={aim} shadowSize={512} />, scene)}
     </>
   );
 }
@@ -66,7 +41,7 @@ export function RightControllerFlashlight() {
       <Suspense fallback={null}>
         <XRControllerModel />
       </Suspense>
-      <FlashlightBeam />
+      <HeldFlashlight />
     </>
   );
 }
@@ -78,7 +53,7 @@ export function RightHandFlashlight() {
       <Suspense fallback={null}>
         <XRHandModel />
       </Suspense>
-      <FlashlightBeam />
+      <HeldFlashlight />
     </>
   );
 }

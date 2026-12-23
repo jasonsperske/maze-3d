@@ -1,14 +1,16 @@
 import { useRef, useEffect } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
-import { Vector3, Euler, Quaternion, Raycaster, Vector2, Box3, type Group } from "three";
+import { Vector3, Euler, Quaternion, Raycaster, Vector2, type Group } from "three";
 import { XROrigin, useXR, useXRInputSourceState } from "@react-three/xr";
 import { type MazeCell } from "../utils/mazeGenerator";
 import { type Pillar } from "../utils/openPlan";
+import { type DoorPlacement } from "../render/mazeLayout";
 
 interface FirstPersonControllerProps {
   maze: MazeCell[][];
   cellSize: number;
   pillars?: Pillar[];
+  doors: DoorPlacement[];
   position: Vector3;
   initialRotation?: Euler;
   onPositionChange: (position: Vector3) => void;
@@ -37,6 +39,7 @@ export function FirstPersonController({
   maze,
   cellSize,
   pillars,
+  doors,
   position,
   initialRotation,
   onPositionChange,
@@ -71,7 +74,7 @@ export function FirstPersonController({
 
   const moveSpeed = 5;
   const currentPosition = useRef(position.clone());
-  const lastDoorUuid = useRef<string | null>(null);
+  const lastDoor = useRef<DoorPlacement | null>(null);
 
   // --- WebXR ---------------------------------------------------------------
   // In a session three drives the camera from the headset pose, so moving the
@@ -270,57 +273,37 @@ export function FirstPersonController({
     return false;
   };
 
-  // Check for door collision by proximity to each door's wall plane.
-  // Uses the scene from useThree() — avoids relying on camera.parent which
-  // may be null in R3F (and is the XR rig in a session). Checks perpendicular
-  // distance to the wall plane and lateral distance within the corridor so
-  // off-center players still trigger. Returns true while the player is inside
-  // a door volume, which stops movement.
+  // Check for door collision by proximity to each door's wall plane. Checks
+  // perpendicular distance to the plane and lateral distance within the
+  // corridor so off-center players still trigger. Returns true while the player
+  // is inside a door volume, which stops movement.
   const checkDoorCollision = (velocity: Vector3, playerPosition: Vector3): boolean => {
     const TRIGGER_DEPTH = 1.0;
-    let hitDoorUuid: string | null = null;
 
-    scene.traverse((obj) => {
-      if (hitDoorUuid || !obj.userData?.isDoor) return;
-
-      const doorWorldPos = new Vector3();
-      obj.getWorldPosition(doorWorldPos);
-
-      const size = new Box3().setFromObject(obj).getSize(new Vector3());
-      const isEastWestDoor = size.x < size.z;
-
-      // perpDist: how close the player is to the wall plane
-      // lateralDist: how far off-center the player is along the wall
-      const perpDist = isEastWestDoor
-        ? Math.abs(playerPosition.x - doorWorldPos.x)
-        : Math.abs(playerPosition.z - doorWorldPos.z);
-      const lateralDist = isEastWestDoor
-        ? Math.abs(playerPosition.z - doorWorldPos.z)
-        : Math.abs(playerPosition.x - doorWorldPos.x);
+    for (const door of doors) {
+      const isEastWestDoor = door.axis === "x";
+      const toDoorX = door.position.x - playerPosition.x;
+      const toDoorZ = door.position.z - playerPosition.z;
+      const perpDist = Math.abs(isEastWestDoor ? toDoorX : toDoorZ);
+      const lateralDist = Math.abs(isEastWestDoor ? toDoorZ : toDoorX);
+      if (perpDist >= TRIGGER_DEPTH || lateralDist >= cellSize / 2) continue;
 
       // Only trigger when moving toward the door, not away from it
-      const movingToward = isEastWestDoor
-        ? velocity.x * (doorWorldPos.x - playerPosition.x) > 0
-        : velocity.z * (doorWorldPos.z - playerPosition.z) > 0;
+      const movingToward = isEastWestDoor ? velocity.x * toDoorX > 0 : velocity.z * toDoorZ > 0;
+      if (!movingToward) continue;
 
-      if (perpDist < TRIGGER_DEPTH && lateralDist < cellSize / 2 && movingToward) {
-        hitDoorUuid = obj.uuid;
-
-        if (onDoorCollision && lastDoorUuid.current !== obj.uuid) {
-          lastDoorUuid.current = obj.uuid;
-          const wallNormalAngle = isEastWestDoor
-            ? (velocity.x < 0 ? Math.PI / 2 : -Math.PI / 2)
-            : (velocity.z < 0 ? 0 : Math.PI);
-          onDoorCollision(obj.userData.position, wallNormalAngle);
-        }
+      if (onDoorCollision && lastDoor.current !== door) {
+        lastDoor.current = door;
+        const wallNormalAngle = isEastWestDoor
+          ? (velocity.x < 0 ? Math.PI / 2 : -Math.PI / 2)
+          : (velocity.z < 0 ? 0 : Math.PI);
+        onDoorCollision(door.position, wallNormalAngle);
       }
-    });
-
-    if (hitDoorUuid === null) {
-      lastDoorUuid.current = null; // Reset when not near any door
+      return true;
     }
 
-    return hitDoorUuid !== null;
+    lastDoor.current = null; // Reset when not near any door
+    return false;
   };
 
   // Turn the rig about the head rather than about its own origin, so the world
@@ -472,7 +455,12 @@ export function FirstPersonController({
           const clickedObject = intersects[0].object;
           const objectName = clickedObject.constructor.name;
           const objectKey = (clickedObject as any).key || "no-key";
-          const userData = clickedObject.userData || {};
+          // Walls are merged into blocks, so doors are found by where the ray landed.
+          const { point } = intersects[0];
+          const door = doors.find(
+            (d) => Math.hypot(d.position.x - point.x, d.position.z - point.z) < cellSize * 0.12
+          );
+          const userData = door ? { isDoor: true, position: door.position } : clickedObject.userData;
 
           console.log("Object in crosshairs:", {
             name: objectName,

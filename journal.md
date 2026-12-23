@@ -215,3 +215,53 @@ I had drawn that hallway already. weeks ago. one of the early pages, before I st
 page four. same proportions. same light. same two doors at the same two ends.
 
 I drew a map and I swear it was before I found that room. not sure what that means.
+
+---
+
+## entry 11
+
+I dreamed about it and then I woke up and it was still going.
+
+normally a dream comes apart when you reach for it. you get a room, a colour, somebody's voice, and by the time you're standing up it's gone. this one went the other way. I lay there with my eyes open and it got clearer. the wallpaper has a pattern now. the carpet is damp. some of the doors have light underneath them.
+
+I got up and opened the notebook. I wanted one page to match.
+
+none of them do.
+
+there are doors where I drew walls. not new ones, that's the part I keep going over. I checked the list, the one with the addresses, and they were always on it. every wall was being built twice, once from each side, and the two sides didn't agree. one said door. the other said wall, and stood in front. you could walk into bare wall and be somewhere else, and you'd never know what you had touched.
+
+I made it build each wall once. now I can see them all.
+
+I had twenty corrections in the margins. I don't think any of them were mistakes.
+
+I went to find the house. green damask, floorboards, a lamp hanging in the hall. I know that house. I was going to say I've been there. it was at ash tree lane, and I went to ash tree lane, and it isn't there. it's under another name now, five doors down. stauf's. the same rooms in the same order. I stood in the hall and held the two pictures side by side and could not find a difference.
+
+what's at ash tree lane is stone.
+
+grey, blank, the same on the floor as on the ceiling. if you hold the light close there are lines in it, crossed, very faint, too straight to be cracks. I looked up what makes a pattern like that. iron does, if it cools slowly enough. a few degrees in a million years. nothing on the ground gets that long.
+
+someone has been carving it. there's a doorway near where you come in. one side of the frame goes all the way up. the other side stops at about the height of my hip. there's nothing in it but more wall. I put my hand flat against the screen, which I'm not proud of.
+
+I don't know if they were trying to get out or trying to make it look like somewhere.
+
+there are no lamps. I kept walking because the corridor kept going, and then my light didn't land on anything. I pointed it left. I pointed it right. I pointed it up and waited, as if it might just be taking a while.
+
+I know how high the ceiling is. it's in a file, I can open the file. thirty-two metres. I typed it. I've read it back several times and it doesn't feel like something I know. it feels like something I was told.
+
+.
+
+.
+
+I turned a new page to draw it. I drew the corridor, and the place where the corridor stops. then I didn't know where to put the pen. everything else in the notebook is walls. I've never had to draw a place where there weren't any.
+
+I left the page blank. I think that might be the first one that's right.
+
+I took a photograph instead. it's the one at the front now. the old one was a grey wall and a single light, and I looked at it for a while before I replaced it, because I remember that room, and I couldn't tell you any more whether I walked through it or slept through it.
+
+I haven't crossed the hall. I got far enough in that I couldn't see the way I came, and stood there, and turned around.
+
+it was still there. the corridor. exactly where I'd left it.
+
+I was a little disappointed. I'm writing that down because it's true.
+
+tomorrow I'm going to keep going straight.

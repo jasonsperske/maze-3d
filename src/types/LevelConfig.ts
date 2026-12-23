@@ -82,7 +82,38 @@ export type GridTextureSpec = {
   seed?: number;
 };
 
+// Procedural material rendered on the GPU at load: colour, bumps and roughness
+// from one description, so a matching normal map is generated automatically
+// (an explicit *NormalMap still wins). Tiles seamlessly over `tileSize` metres;
+// on walls set tileSize to the wall height so grime settles at the skirting.
+export type SurfaceMaterialName =
+  | "wallpaper"
+  | "damask"
+  | "carpet"
+  | "ceiling-tile"
+  | "planks"
+  | "brick"
+  | "flagstone"
+  | "plaster"
+  | "tile"
+  | "concrete"
+  | "slate";
+
+export type SurfaceTextureSpec = {
+  type: "surface";
+  material: SurfaceMaterialName;
+  // [base, secondary, stain]. Secondary is the ink / second board tone / bare
+  // substrate; stain multiplies over damp and grime (mortar for brick/flagstone).
+  colors: [string, string, string];
+  tileSize: number;
+  cells?: [number, number]; // motifs, tiles or boards per repeat
+  wear?: number;            // 0 pristine – 1 derelict, default 0.5
+  size?: number;            // texture resolution, default 1024
+  seed?: number;
+};
+
 export type TextureSpec =
+  | SurfaceTextureSpec
   | ImageTextureSpec
   | NoiseTextureSpec
   | LayeredNoiseTextureSpec
@@ -103,7 +134,8 @@ export type LightStyle =
   | "ceiling-pendant"
   | "fluorescent"
   | "explorer"
-  | "wall-sconce";
+  | "wall-sconce"
+  | "none"; // no fixtures at all: whatever light there is, you brought
 
 // Open-plan post-processing applied after maze generation: carve large
 // clearings, thin the remaining walls out so isolated partition segments are
@@ -115,6 +147,14 @@ export interface OpenPlanConfig {
   wallRemoval: number;           // 0–1 chance each remaining interior wall is removed
   pillarFrequency: number;       // 0–1 chance an open junction hosts a column
   pillarSize?: number;           // column footprint in world units, default 0.5
+}
+
+// Rooms with their own, higher ceilings. Walls run all the way up; make the
+// height more than the flashlight and fog allow and the ceiling is never seen.
+export interface ChamberConfig {
+  count: number;
+  size: [number, number]; // side length range, in cells
+  height: number;         // metres; must be at least wallHeight
 }
 
 export interface LevelConfig {
@@ -148,12 +188,21 @@ export interface LevelConfig {
   // Player flashlight intensity multiplier, default 1. Set 0 for levels that
   // are fully lit — the beam hotspot looks wrong in bright space.
   flashlight?: number;
-  ambientLight: number; // three.js ambient intensity
+  // Light scattered around the beam, default 0. Shows the few metres around the
+  // player and nothing further; for levels with no other light.
+  flashlightSpill?: number;
+  ambientLight: number; // base light level; occluded in corners by the light bake
   lightSpacing: number; // base cell stride between lights (higher = fewer)
   lightStyle?: LightStyle; // default "ceiling-pendant"
   // Place lights on an exact stride grid (no jitter, no dead-end skipping) —
   // the relentless regularity of office fluorescents.
   lightGrid?: boolean;
+
+  // Brightness multiplier for every fixture, default 1.
+  lightIntensity?: number;
+  // 0–1 fraction of fixtures that stutter, and that are burnt out entirely.
+  flickerFrequency?: number; // default 0.08
+  deadLightFrequency?: number; // default 0
 
   // Half-height partitions: walls the camera can see over but the player can't walk through
   halfHeightPartitions: boolean;
@@ -168,9 +217,29 @@ export interface LevelConfig {
   // when both are set: widerRooms runs first, then this.
   openPlan?: OpenPlanConfig;
 
+  // Tall rooms carved out after generation, most important first. Never lit.
+  chambers?: ChamberConfig[];
+
+  // Shapes left standing proud of full-height walls, in the wall's own material:
+  // blind doorways, bosses and ribs, many of them abandoned half cut.
+  // 0–1 probability per wall face.
+  carvings?: number;
+
+  // Door appearance. `plain` drops the panels and casing detail; `glow` is the
+  // fraction with a light on behind them (default 0.4).
+  doorStyle?: { color: string; plain?: boolean; glow?: number };
+
   // Exponential-squared fog: distant corridors sink into `color` instead of
   // rendering crisply forever. Density ~0.05–0.1 for a cellSize-4 maze.
   fog?: { color: string; density: number };
+
+  // How strongly lit air glows between the camera and what it sees, default 0.
+  // Light pools hang under fixtures and spill visibly out of doorways.
+  haze?: number;
+
+  // Post-processing exposure multiplier, default 1, and bloom amount, default 1.
+  exposure?: number;
+  bloom?: number;
 
   // Baseboard + crown moulding strips rendered along full-height walls.
   // `crown` defaults to true; set false for baseboard-only (drop ceilings).

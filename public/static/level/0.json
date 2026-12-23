@@ -1,110 +1,52 @@
 {
-  "wallColor": "#f2ecc6",
-  "floorColor": "#ece2c4",
-  "ceilingColor": "#e2ddc6",
+  "wallColor": "#ffffff",
+  "floorColor": "#ffffff",
+  "ceilingColor": "#ffffff",
   "wallHeight": 2.5,
   "wallTexture": {
-    "type": "layered-noise",
-    "size": 512,
-    "tileSize": 2.5,
-    "baseColor": "#d4c99a",
-    "layers": [
-      {
-        "algorithm": "perlin",
-        "scale": [
-          26,
-          4
-        ],
-        "seed": 9,
-        "color": "#bcae74",
-        "blend": "multiply",
-        "opacity": 0.22
-      },
-      {
-        "algorithm": "fbm",
-        "scale": 6,
-        "seed": 17,
-        "color": "#e8dfae",
-        "blend": "overlay",
-        "opacity": 0.35
-      },
-      {
-        "algorithm": "fbm",
-        "scale": 3,
-        "seed": 29,
-        "color": "#a89b64",
-        "blend": "multiply",
-        "opacity": 0.18
-      }
-    ]
-  },
-  "wallNormalMap": {
-    "type": "normal-noise",
-    "algorithm": "perlin",
-    "scale": [
-      30,
-      6
+    "type": "surface",
+    "material": "wallpaper",
+    "colors": [
+      "#cdb768",
+      "#a88f3e",
+      "#7d6630"
     ],
-    "size": 512,
-    "seed": 9,
-    "strength": 1.5,
-    "tileSize": 2.5
+    "tileSize": 2.5,
+    "cells": [
+      12,
+      14
+    ],
+    "wear": 0.45,
+    "seed": 9
   },
-  "wallRoughness": 0.9,
-  "wallNormalScale": 0.7,
+  "wallRoughness": 1.0,
   "floorTexture": {
-    "type": "layered-noise",
-    "size": 512,
-    "tileSize": 5,
-    "baseColor": "#bcae8e",
-    "layers": [
-      {
-        "algorithm": "fbm",
-        "scale": 5,
-        "seed": 3,
-        "color": "#8d7d5c",
-        "blend": "multiply",
-        "opacity": 0.3
-      },
-      {
-        "algorithm": "fbm",
-        "scale": 28,
-        "seed": 11,
-        "color": "#c9bb95",
-        "blend": "overlay",
-        "opacity": 0.5
-      },
-      {
-        "algorithm": "worley",
-        "scale": 5,
-        "seed": 23,
-        "color": "#7d6d4e",
-        "blend": "multiply",
-        "opacity": 0.2
-      }
-    ]
-  },
-  "floorNormalMap": {
-    "type": "normal-noise",
-    "algorithm": "fbm",
-    "scale": 36,
-    "size": 512,
-    "seed": 11,
-    "strength": 1.2,
-    "tileSize": 5
+    "type": "surface",
+    "material": "carpet",
+    "colors": [
+      "#b09a62",
+      "#927c48",
+      "#7d6638"
+    ],
+    "tileSize": 2.5,
+    "wear": 0.35,
+    "seed": 3
   },
   "floorRoughness": 1.0,
-  "floorNormalScale": 0.6,
   "ceilingTexture": {
-    "type": "grid",
-    "size": 512,
-    "tileSize": 4.8,
-    "baseColor": "#d8d3bd",
-    "lineColor": "#a49d84",
-    "cells": 8,
-    "lineWidth": 3,
-    "mottle": 0.18,
-    "mottleColor": "#b8b193",
+    "type": "surface",
+    "material": "ceiling-tile",
+    "colors": [
+      "#ded7ba",
+      "#cfc8ac",
+      "#b59560"
+    ],
+    "tileSize": 4,
+    "cells": [
+      6,
+      6
+    ],
+    "wear": 0.18,
     "seed": 5
   },
   "ceilingRoughness": 1.0,
@@ -114,16 +56,16 @@
     "crown": false
   },
   "fog": {
-    "color": "#7a7050",
-    "density": 0.035
+    "color": "#5c5230",
+    "density": 0.018
   },
   "doorFrequency": 0.05,
-  "ambientLight": 0.8,
+  "ambientLight": 0.55,
   "lightSpacing": 2,
   "lightStyle": "fluorescent",
   "lightGrid": true,
   "halfHeightPartitions": true,
-  "halfHeightColor": "#e9dfab",
+  "halfHeightColor": "#fff6d8",
   "halfHeightFrequency": 0.12,
   "widerRooms": false,
   "widerRoomFrequency": 0.0,
@@ -137,5 +79,10 @@
     "pillarFrequency": 0.12,
     "pillarSize": 0.5
   },
-  "flashlight": 0
+  "flashlight": 0,
+  "haze": 0.02,
+  "lightIntensity": 1.0,
+  "flickerFrequency": 0.09,
+  "deadLightFrequency": 0.07,
+  "exposure": 1.0
 }
