@@ -5,12 +5,17 @@ import { XROrigin, useXR, useXRInputSourceState } from "@react-three/xr";
 import { type MazeCell } from "../utils/mazeGenerator";
 import { type Pillar } from "../utils/openPlan";
 import { type DoorPlacement } from "../render/mazeLayout";
+import { EYE_HEIGHT, type StackRuntime } from "../render/stackLayout";
+import { standing, stepFeet, wrapHeight } from "../utils/fall";
+import { ScreenFade } from "./ScreenFade";
 
 interface FirstPersonControllerProps {
   maze: MazeCell[][];
   cellSize: number;
   pillars?: Pillar[];
   doors: DoorPlacement[];
+  /** Multi-storey levels: takes over collision, and puts ground under the player. */
+  stack?: StackRuntime;
   position: Vector3;
   initialRotation?: Euler;
   onPositionChange: (position: Vector3) => void;
@@ -25,6 +30,10 @@ const XR_MOVE_SPEED = 3;
 const XR_TURN_SPEED = 2.0; // radians per second, smooth turn
 const THUMBSTICK_DEAD_ZONE = 0.15;
 const THUMBSTICK = "xr-standard-thumbstick";
+// How long a fall lasts before it goes dark and you wake up somewhere else.
+// Falling is a sight worth having on a screen and a horrible one in a headset.
+const FALL = { after: 3.2, over: 1.3 };
+const XR_FALL = { after: 0.15, over: 0.35 };
 const WORLD_UP = new Vector3(0, 1, 0);
 
 function deadZone(value: number): number {
@@ -40,6 +49,7 @@ export function FirstPersonController({
   cellSize,
   pillars,
   doors,
+  stack,
   position,
   initialRotation,
   onPositionChange,
@@ -75,6 +85,8 @@ export function FirstPersonController({
   const moveSpeed = 5;
   const currentPosition = useRef(position.clone());
   const lastDoor = useRef<DoorPlacement | null>(null);
+  const fall = useRef(standing());
+  const fade = useRef(0);
 
   // --- WebXR ---------------------------------------------------------------
   // In a session three drives the camera from the headset pose, so moving the
@@ -227,7 +239,13 @@ export function FirstPersonController({
     };
   }, [camera]);
 
-  const checkCollision = (newPosition: Vector3): boolean => {
+  // `from` is where the player is standing now. Only multi-storey levels need
+  // it: there you must be able to back away from an edge you are already over.
+  const checkCollision = (newPosition: Vector3, from: Vector3): boolean => {
+    if (stack) {
+      return stack.blocked(newPosition.x, newPosition.z, currentPosition.current.y - EYE_HEIGHT, from.x, from.z);
+    }
+
     // Convert world position to maze coordinates
     // Account for the fact that maze cells are centered at (x+0.5)*cellSize, (z+0.5)*cellSize
     const mazeX = Math.floor(newPosition.x / cellSize);
@@ -281,6 +299,21 @@ export function FirstPersonController({
     const TRIGGER_DEPTH = 1.0;
 
     for (const door of doors) {
+      if (stack && Math.abs(door.position.y - (currentPosition.current.y - 0.4)) > 1) continue;
+      const { normal } = door;
+      if (normal) {
+        const [dx, dz] = [playerPosition.x - door.position.x, playerPosition.z - door.position.z];
+        const out = dx * normal.x + dz * normal.z;
+        const closing = velocity.x * normal.x + velocity.z * normal.z;
+        if (Math.abs(out) >= TRIGGER_DEPTH || Math.abs(dx * normal.z - dz * normal.x) >= (door.reach ?? cellSize / 2)) continue;
+        if (closing * out >= 0 || (door.oneSided && out < 0)) continue;
+        if (onDoorCollision && lastDoor.current !== door) {
+          lastDoor.current = door;
+          const side = Math.sign(out);
+          onDoorCollision(door.position, Math.atan2(normal.x * side, normal.z * side));
+        }
+        return true;
+      }
       const isEastWestDoor = door.axis === "x";
       const toDoorX = door.position.x - playerPosition.x;
       const toDoorZ = door.position.z - playerPosition.z;
@@ -304,6 +337,20 @@ export function FirstPersonController({
 
     lastDoor.current = null; // Reset when not near any door
     return false;
+  };
+
+  // Stand on, climb or fall past whatever is under (x, z), and return the new
+  // eye height. A long enough fall ends with waking up on some other floor.
+  const settle = (x: number, z: number, delta: number, timing: typeof FALL): Vector3 | null => {
+    if (!stack) return null;
+    const period = stack.storeys * stack.rise;
+    const feet = stepFeet(stack, fall.current, x, z, currentPosition.current.y - EYE_HEIGHT, delta, timing);
+    currentPosition.current.y = wrapHeight(feet, period) + EYE_HEIGHT;
+    fade.current = fall.current.fade;
+    if (fall.current.fade < 1) return null;
+    const spot = stack.randomFloor();
+    fall.current = { ...standing(), fade: 1 };
+    return new Vector3(spot.x, spot.y + EYE_HEIGHT, spot.z);
   };
 
   // Turn the rig about the head rather than about its own origin, so the world
@@ -354,6 +401,7 @@ export function FirstPersonController({
       rotateRigAroundHead(origin, euler.current.y - yaw, headWorld.x, headWorld.z);
       origin.position.x += currentPosition.current.x - headWorld.x;
       origin.position.z += currentPosition.current.z - headWorld.z;
+      if (stack) origin.position.y = currentPosition.current.y - EYE_HEIGHT;
       origin.updateMatrixWorld();
       lastLegalHead.current.set(currentPosition.current.x, 0, currentPosition.current.z);
       needsRecenter.current = false;
@@ -363,7 +411,7 @@ export function FirstPersonController({
     // Undo any real-world walking that put the head inside a wall. The rig
     // slides so the head lands back where it was last legal — the maze stays
     // solid even for someone with a large play space.
-    if (checkCollision(headWorld)) {
+    if (checkCollision(headWorld, lastLegalHead.current)) {
       origin.position.x += lastLegalHead.current.x - headWorld.x;
       origin.position.z += lastLegalHead.current.z - headWorld.z;
       origin.updateMatrixWorld();
@@ -402,20 +450,42 @@ export function FirstPersonController({
       velocity.multiplyScalar(XR_MOVE_SPEED * delta);
 
       if (!checkDoorCollision(velocity, headWorld)) {
+        if (stack) {
+          const [x, z] = stack.move(headWorld.x, headWorld.z, velocity.x, velocity.z, currentPosition.current.y - EYE_HEIGHT);
+          origin.position.x += x - headWorld.x;
+          origin.position.z += z - headWorld.z;
+          headWorld.x = x;
+          headWorld.z = z;
+          velocity.set(0, 0, 0);
+        }
         testPosition.copy(headWorld);
         testPosition.x += velocity.x;
-        if (!checkCollision(testPosition)) {
+        if (!checkCollision(testPosition, headWorld)) {
           origin.position.x += velocity.x;
           headWorld.x = testPosition.x;
         }
         testPosition.copy(headWorld);
         testPosition.z += velocity.z;
-        if (!checkCollision(testPosition)) {
+        if (!checkCollision(testPosition, headWorld)) {
           origin.position.z += velocity.z;
           headWorld.z = testPosition.z;
         }
         origin.updateMatrixWorld();
       }
+    }
+
+    if (stack) {
+      const woke = settle(headWorld.x, headWorld.z, delta, XR_FALL);
+      if (woke) {
+        origin.position.x += woke.x - headWorld.x;
+        origin.position.z += woke.z - headWorld.z;
+        headWorld.x = woke.x;
+        headWorld.z = woke.z;
+        currentPosition.current.y = woke.y;
+      }
+      const feet = currentPosition.current.y - EYE_HEIGHT;
+      origin.position.y = feet - stack.stoop(headWorld.x, headWorld.z, feet);
+      origin.updateMatrixWorld();
     }
 
     lastLegalHead.current.x = headWorld.x;
@@ -561,26 +631,40 @@ export function FirstPersonController({
       if (checkDoorCollision(velocity, camera.position)) return; // Stop movement while in door volume
     }
 
+    if (stack) {
+      const { x, y, z } = currentPosition.current;
+      [currentPosition.current.x, currentPosition.current.z] = stack.move(x, z, velocity.x, velocity.z, y - EYE_HEIGHT);
+      velocity.set(0, 0, 0);
+    }
     const newPosition = currentPosition.current.clone().add(velocity);
 
     // Test X movement
     const testPositionX = currentPosition.current.clone();
     testPositionX.x = newPosition.x;
-    if (!checkCollision(testPositionX)) {
+    if (!checkCollision(testPositionX, currentPosition.current)) {
       currentPosition.current.x = newPosition.x;
     }
 
     // Test Z movement
     const testPositionZ = currentPosition.current.clone();
     testPositionZ.z = newPosition.z;
-    if (!checkCollision(testPositionZ)) {
+    if (!checkCollision(testPositionZ, currentPosition.current)) {
       currentPosition.current.z = newPosition.z;
     }
 
+    const woke = settle(currentPosition.current.x, currentPosition.current.z, delta, FALL);
+    if (woke) currentPosition.current.copy(woke);
+
     camera.position.copy(currentPosition.current);
+    if (stack) camera.position.y -= stack.stoop(camera.position.x, camera.position.z, camera.position.y - EYE_HEIGHT);
     onPositionChange(currentPosition.current);
   });
 
   // The rig the XR camera hangs off. Inert outside a session.
-  return <XROrigin ref={originRef} />;
+  return (
+    <>
+      <XROrigin ref={originRef} />
+      {stack && <ScreenFade amount={fade} />}
+    </>
+  );
 }

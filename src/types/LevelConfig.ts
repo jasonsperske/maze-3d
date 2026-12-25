@@ -97,7 +97,8 @@ export type SurfaceMaterialName =
   | "plaster"
   | "tile"
   | "concrete"
-  | "slate";
+  | "slate"
+  | "popcorn";
 
 export type SurfaceTextureSpec = {
   type: "surface";
@@ -130,11 +131,14 @@ export type NormalMapSpec = NormalNoiseTextureSpec;
 //                    residential hallway, pools of light on the wall below.
 //                    Occasionally mixes in a flush ceiling drum variant, and
 //                    falls back to it in cells with no wall to mount on.
+//   flush-mount:     frosted glass domes tight against the ceiling — every
+//                    hallway in every subdivision
 export type LightStyle =
   | "ceiling-pendant"
   | "fluorescent"
   | "explorer"
   | "wall-sconce"
+  | "flush-mount"
   | "none"; // no fixtures at all: whatever light there is, you brought
 
 // Open-plan post-processing applied after maze generation: carve large
@@ -155,6 +159,30 @@ export interface ChamberConfig {
   count: number;
   size: [number, number]; // side length range, in cells
   height: number;         // metres; must be at least wallHeight
+}
+
+// Several storeys stacked up, joined by stairs and ramps and pierced by pits.
+// Replaces the usual maze generation. Storeys wrap: the stairs up from the top
+// one arrive at the bottom one, so a pit through all of them never ends.
+export interface LayersConfig {
+  storeys?: number;            // distinct storeys before they repeat, default 5, at least 3
+  size?: [number, number];     // storey footprint in cells, default [14, 14], at least 8
+  stairs?: number;             // flights of stairs up from each storey, default 2
+  ramps?: number;              // long carpeted ramps up from each storey, default 1
+  pits?: number;               // shafts through every storey, default 3
+  pitSize?: [number, number];  // shaft side length range, in cells, default [2, 3]
+  overlooks?: number;          // rooms with the ceiling and floor above missing, default 4
+  openness?: number;           // 0–1 how freely rooms open into each other, default 0.5
+  wallFrequency?: number;      // 0–1 chance a side of a hole is walled off, default 0.2
+  gapFrequency?: number;       // 0–1 chance a stretch of pit edge has no railing, default 0.15
+  irregularity?: number;       // 0–1 how far the plan is bent off square, default 0.8; 0 is a grid
+  hallways?: number;           // long hallways on each storey, default 2
+  dimHallways?: number;        // 0–1 chance a long one is lit only at its ends, default 0.7
+  crawls?: number;             // ramps on each storey that run out of ceiling, default 1
+  darkCorners?: number;        // unlit pockets on each storey, default 2; bring a flashlight
+  darkSize?: [number, number]; // size range of those pockets, in cells, default [6, 12]
+  furniture?: number;          // 0–1 chance a cell with a free wall is furnished, default 0.3
+  woodColor?: string;          // banisters, caps and furniture, default honey oak
 }
 
 export interface LevelConfig {
@@ -216,6 +244,10 @@ export interface LevelConfig {
   // Open-plan generation pass (see OpenPlanConfig). Supersedes widerRooms
   // when both are set: widerRooms runs first, then this.
   openPlan?: OpenPlanConfig;
+
+  // Multi-storey generation (see LayersConfig). Supersedes widerRooms, openPlan,
+  // chambers and carvings, and floors in these levels don't reflect.
+  layers?: LayersConfig;
 
   // Tall rooms carved out after generation, most important first. Never lit.
   chambers?: ChamberConfig[];

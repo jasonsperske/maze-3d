@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { type Placement } from "../utils/warp";
 import { type MazeLayout } from "./mazeLayout";
 import { lightmapUV, type LightmapAtlas } from "./lightmapAtlas";
 
@@ -19,6 +20,16 @@ export interface PropStyle {
  * goes through here so a whole block of the maze draws in one call.
  */
 export class GeometryBuffer {
+  /** Storey the geometry being added belongs to. */
+  storey = 0;
+  /** Take light from the floor at this point instead of from the nearest wall. */
+  anchor: V3 | null = null;
+  /**
+   * On warped levels everything is given in plan coordinates and bent on the way
+   * in. With this set it is moved instead, and keeps its shape.
+   */
+  placement: Placement | null = null;
+
   private position: number[] = [];
   private normal: number[] = [];
   private uv: number[] = [];
@@ -36,6 +47,10 @@ export class GeometryBuffer {
     this.atlas = atlas;
   }
 
+  private get floorY() {
+    return this.storey * this.layout.maxHeight;
+  }
+
   get empty() {
     return this.index.length === 0;
   }
@@ -46,8 +61,9 @@ export class GeometryBuffer {
    */
   quad(corners: [V3, V3, V3, V3], normal: V3, style: PropStyle, uvs?: number[], lightNormal: V3 = normal) {
     const base = this.position.length / 3;
+    const facing = this.turn(normal, (corners[0][0] + corners[2][0]) / 2, (corners[0][2] + corners[2][2]) / 2);
     corners.forEach(([x, y, z], i) => {
-      this.vertex(x, y, z, normal, style, uvs ? uvs[i * 2] : 0, uvs ? uvs[i * 2 + 1] : 0, lightNormal);
+      this.vertex(x, y, z, facing, style, uvs ? uvs[i * 2] : 0, uvs ? uvs[i * 2 + 1] : 0, lightNormal);
     });
     this.index.push(base, base + 1, base + 2, base, base + 2, base + 3);
   }
@@ -63,7 +79,12 @@ export class GeometryBuffer {
     const flip = axis === "x" ? side > 0 : side < 0;
     const [l, r] = flip ? [b, a] : [a, b];
     const at = (s: number, y: number): V3 => (axis === "x" ? [plane, y, s] : [s, y, plane]);
-    this.quad([at(l, y0), at(r, y0), at(r, y1), at(l, y1)], n, style, [l, y0, r, y0, r, y1, l, y1], lightNormal ?? n);
+    // Every storey's wall starts the pattern again from its own floor
+    const [v0, v1] = [y0 - this.floorY, y1 - this.floorY];
+    const { warp } = this;
+    const line = Math.round(plane / this.layout.cellSize);
+    const [ul, ur] = warp ? [warp.measure(axis, line, l), warp.measure(axis, line, r)] : [l, r];
+    this.quad([at(l, y0), at(r, y0), at(r, y1), at(l, y1)], n, style, [ul, v0, ur, v0, ur, v1, ul, v1], lightNormal ?? n);
   }
 
   box(min: V3, max: V3, style: PropStyle, lightNormal?: V3) {
@@ -89,7 +110,7 @@ export class GeometryBuffer {
     for (let i = 0; i < p.count; i++) {
       v.fromBufferAttribute(p, i).applyMatrix4(matrix);
       m.fromBufferAttribute(n, i).applyMatrix3(normalMatrix).normalize();
-      this.vertex(v.x, v.y, v.z, [m.x, m.y, m.z], style, 0, 0, lightNormal);
+      this.vertex(v.x, v.y, v.z, this.turn([m.x, m.y, m.z], v.x, v.z), style, 0, 0, lightNormal);
     }
     const idx = source.getIndex();
     if (idx) for (let i = 0; i < idx.count; i++) this.index.push(base + idx.getX(i));
@@ -112,13 +133,42 @@ export class GeometryBuffer {
     return g;
   }
 
+  private get warp() {
+    return this.layout.stack?.warp;
+  }
+
+  /** A plan-space normal as it ends up in the world. */
+  private turn(n: V3, x: number, z: number): V3 {
+    const { warp, placement } = this;
+    if (!warp) return n;
+    if (placement) {
+      const [a, b] = placement.direction(n[0], n[2]);
+      return [a, n[1], b];
+    }
+    const [xx, zx, xz, zz] = warp.jacobian(x, z);
+    const det = xx * zz - xz * zx;
+    const [a, b] = [(zz * n[0] - zx * n[2]) / det, (xx * n[2] - xz * n[0]) / det];
+    const scale = 1 / Math.hypot(a, n[1], b);
+    return [a * scale, n[1] * scale, b * scale];
+  }
+
   private vertex(x: number, y: number, z: number, n: V3, s: PropStyle, u: number, v: number, ln: V3) {
-    this.position.push(x, y, z);
+    const { warp, placement } = this;
+    if (warp) {
+      const [wx, wz] = placement ? placement.point(x, z) : warp.point(x, z);
+      this.position.push(wx, y, wz);
+      if (placement && !this.anchor) [x, z] = warp.plan(wx, wz);
+    } else this.position.push(x, y, z);
     this.normal.push(...n);
     this.uv.push(u, v);
-    lightmapUV(this.layout, this.atlas, x, y, z, ln[0], ln[1], ln[2], this.scratch);
+    let shade = 1;
+    if (this.anchor) {
+      lightmapUV(this.layout, this.atlas, ...this.anchor, 0, 1, 0, this.scratch, this.storey);
+      // One light level for the whole piece, so let its shape do the shading
+      if (!s.emissive) shade = 0.62 + 0.38 * n[1] * (n[1] > 0 ? 1 : 0.9) + 0.12 * Math.abs(n[2]);
+    } else lightmapUV(this.layout, this.atlas, x, y, z, ln[0], ln[1], ln[2], this.scratch, this.storey);
     this.lightUv.push(this.scratch[0], this.scratch[1]);
-    this.color.push(s.color.r, s.color.g, s.color.b);
+    this.color.push(s.color.r * shade, s.color.g * shade, s.color.b * shade);
     this.pbr.push(s.roughness, s.metalness ?? 0, s.emissive ?? 0, s.flicker ?? 0);
   }
 }

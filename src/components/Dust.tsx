@@ -2,7 +2,9 @@ import { useEffect, useMemo } from "react";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { type MazeLayout } from "../render/mazeLayout";
+import { ATLAS_GLSL } from "../render/lightmapAtlas";
 import { LIGHT_GLSL, type WorldUniforms } from "../render/mazeMaterial";
+import { STACK_DEFINES } from "../render/stackLayout";
 import { flashlightUniforms } from "../render/flashlightState";
 
 const COUNT = 420;
@@ -11,9 +13,7 @@ const RADIUS = 5;
 const vertexShader = /* glsl */ `
   uniform float uTime;
   uniform float uPixels;
-  uniform vec4 uGrid;
-  uniform vec4 uAtlas;
-  uniform vec2 uAtlasSize;
+  ${ATLAS_GLSL}
   uniform vec3 uBeamPosition;
   uniform vec3 uBeamDirection;
   uniform vec2 uBeam; // intensity, cos(outer angle)
@@ -26,12 +26,23 @@ const vertexShader = /* glsl */ `
     vec3 box = vec3(${RADIUS.toFixed(1)} * 2.0, min(uGrid.w, 4.0), ${RADIUS.toFixed(1)} * 2.0);
     vec3 drift = vec3(sin(uTime * 0.13 + seed.y * 40.0), -uTime * (0.012 + seed.x * 0.015), cos(uTime * 0.11 + seed.x * 40.0));
     vec3 p = seed * box + drift * vec3(0.35, 1.0, 0.35);
-    p.y = mod(p.y, box.y);
+    #ifdef HAS_STOREYS
+      // One storey's worth either side of the eye, wherever that is
+      box.y = uGrid.w;
+      p.y = mod(p.y - cameraPosition.y, box.y) - box.y * 0.5 + cameraPosition.y;
+    #else
+      p.y = mod(p.y, box.y);
+    #endif
     p.xz = mod(p.xz - cameraPosition.xz, box.xz) - box.xz * 0.5 + cameraPosition.xz;
 
     vec3 toCamera = cameraPosition - p;
     float dist = length(toCamera);
-    vec3 light = bakedLight(p.xz * uAtlas.x / uAtlasSize) * 0.10;
+    #ifdef HAS_STOREYS
+      vec2 lightAt = lmAddress(toPlan(p), vec3(0.0, 1.0, 0.0));
+    #else
+      vec2 lightAt = p.xz * uAtlas.x / uAtlasSize;
+    #endif
+    vec3 light = bakedLight(lightAt) * 0.10;
 
     vec3 fromBeam = p - uBeamPosition;
     float d = max(length(fromBeam), 0.25);
@@ -73,6 +84,7 @@ export function Dust({ layout, uniforms }: { layout: MazeLayout; uniforms: World
     const material = new THREE.ShaderMaterial({
       vertexShader,
       fragmentShader,
+      defines: layout.stack ? { ...STACK_DEFINES } : {},
       uniforms: { ...uniforms, ...flashlightUniforms, uTime: { value: 0 }, uPixels: { value: 1000 } },
       blending: THREE.AdditiveBlending,
       depthWrite: false,
@@ -81,7 +93,6 @@ export function Dust({ layout, uniforms }: { layout: MazeLayout; uniforms: World
     const p = new THREE.Points(geometry, material);
     p.frustumCulled = false;
     return p;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layout, uniforms]);
 
   useEffect(

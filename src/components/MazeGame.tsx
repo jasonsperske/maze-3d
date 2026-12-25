@@ -18,6 +18,8 @@ import { PostEffects } from "../shaders/PostEffects";
 import { type ParsedMap, directionToRotationY } from "../utils/asciiMapParser";
 import { placeLights } from "../utils/lightPlacement";
 import { carveChambers } from "../utils/chambers";
+import { generateStack } from "../utils/stackGenerator";
+import { buildStackLayout, listStackDoors, printStorey, stackEntrance, stackFixtures } from "../render/stackLayout";
 import { applyOpenPlan, type Pillar } from "../utils/openPlan";
 
 interface MazeGameProps {
@@ -58,6 +60,18 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
   const [flashlightIntensity, setFlashlightIntensity] = useState(
     () => config.flashlight ?? 1
   );
+  // What the switch turns it back on to
+  const lastIntensity = useRef(config.flashlight || 1);
+  const toggleFlashlight = useCallback(() => {
+    setFlashlightIntensity((current) => {
+      if (current > 0) lastIntensity.current = current;
+      return current > 0 ? 0 : lastIntensity.current;
+    });
+  }, []);
+  // Adding a light recompiles every material, so once it's in the scene it stays
+  const flashlightUsed = useRef(false);
+  if (flashlightIntensity > 0) flashlightUsed.current = true;
+  const hasDarkCorners = config.layers !== undefined && config.layers.darkCorners !== 0;
 
   const [vrSupported, setVrSupported] = useState(false);
 
@@ -168,6 +182,14 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
     }
 
     const seedValue = seedFromString(seedProp ?? "0");
+    if (config.layers) {
+      const entrance = stackEntrance(generateStack(seedValue, config, config.layers, cellSize));
+      return {
+        seed: seedValue,
+        initialPosition: entrance.position,
+        initialRotation: new Euler(0, entrance.yaw, 0, "YXZ"),
+      };
+    }
     const generator = new MazeGenerator(25, 25, seedValue);
     generator.generate();
     const start = generator.getStartPosition();
@@ -176,7 +198,12 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
       initialPosition: new Vector3(start.x, 1.7, start.z),
       initialRotation: new Euler(0, 0, 0, "YXZ"),
     };
-  }, [forceReload, seedProp, mapName, mapData]);
+  }, [forceReload, seedProp, mapName, mapData, config]);
+
+  const stack = useMemo(
+    () => (config.layers && !mapData ? generateStack(seed, config, config.layers, cellSize) : undefined),
+    [seed, mapData, config]
+  );
 
   const { maze, pillars, ceilings } = useMemo(() => {
     if (mapData) return { maze: mapData.grid, pillars: [] as Pillar[], ceilings: undefined };
@@ -246,10 +273,11 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
       if (event.key === "?" || (event.key === "/" && event.shiftKey)) {
         (window as any).pendingDetection = { x: 0, y: 0 };
       }
+      if (event.code === "KeyF" && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey) toggleFlashlight();
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
+  }, [toggleFlashlight]);
 
   const loadState = useCallback((hash?: string) => {
     try {
@@ -278,22 +306,26 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
     }
   }, []);
 
-  const doorIdMap = useMemo(() => {
-    const doors = listMazeDoors(
-      maze, seed, cellSize, wallHeight,
-      config.doorFrequency, config.halfHeightPartitions, config.halfHeightFrequency,
-      mapData?.doors
-    );
-    const map = new Map<string, string>();
-    for (const door of doors) {
-      map.set(`${door.position.x},${door.position.z}`, door.id);
-    }
-    return map;
-  }, [maze, seed, cellSize, wallHeight, config.doorFrequency, config.halfHeightPartitions, config.halfHeightFrequency, mapData]);
+  const doorList = useMemo(
+    () =>
+      stack
+        ? listStackDoors(stack, seed)
+        : listMazeDoors(
+            maze, seed, cellSize, wallHeight,
+            config.doorFrequency, config.halfHeightPartitions, config.halfHeightFrequency,
+            mapData?.doors
+          ),
+    [stack, maze, seed, cellSize, wallHeight, config.doorFrequency, config.halfHeightPartitions, config.halfHeightFrequency, mapData]
+  );
+
+  const doorIdMap = useMemo(
+    () => new Map(doorList.map(({ id, position: p }) => [`${p.x},${p.y},${p.z}`, id])),
+    [doorList]
+  );
 
   const handleDoorCollision = useCallback(
     (doorPosition: { x: number; y: number; z: number }, wallNormalAngle: number) => {
-      const doorId = doorIdMap.get(`${doorPosition.x},${doorPosition.z}`) ?? `door-unknown-${doorPosition.x}-${doorPosition.z}`;
+      const doorId = doorIdMap.get(`${doorPosition.x},${doorPosition.y},${doorPosition.z}`) ?? `door-unknown-${doorPosition.x}-${doorPosition.z}`;
       const context: DoorCollisionContext = {
         seed,
         playerPosition: { x: playerPosition.x, y: playerPosition.y, z: playerPosition.z },
@@ -319,7 +351,7 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
   // tracking behind the post effects.
   const lightFixtures = useMemo(
     () =>
-      placeLights(
+      stack ? stackFixtures(stack) : placeLights(
         maze,
         cellSize,
         wallHeight,
@@ -332,24 +364,32 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
         config.deadLightFrequency
       ).filter((f) => !ceilings?.has(`${f.cell.x},${f.cell.z}`)),
     [
-      maze, cellSize, wallHeight, seed, config.lightStyle, config.lightSpacing, config.lightGrid,
+      stack, maze, cellSize, wallHeight, seed, config.lightStyle, config.lightSpacing, config.lightGrid,
       config.flickerFrequency, config.deadLightFrequency, mapData, ceilings,
     ]
   );
 
   const layout = useMemo(
-    () => buildMazeLayout(maze, cellSize, wallHeight, seed, config, pillars, mapData?.doors, ceilings),
-    [maze, cellSize, wallHeight, seed, config, pillars, mapData, ceilings]
+    () =>
+      stack
+        ? buildStackLayout(stack, config.layers?.woodColor)
+        : buildMazeLayout(maze, cellSize, wallHeight, seed, config, pillars, mapData?.doors, ceilings),
+    [stack, maze, cellSize, wallHeight, seed, config, pillars, mapData, ceilings]
   );
 
   const flashlight = useMemo(
-    () => ({ intensity: flashlightIntensity, layout, bounceColor: config.wallColor, spill: config.flashlightSpill ?? 0 }),
-    [flashlightIntensity, layout, config.wallColor, config.flashlightSpill]
+    () => ({ intensity: flashlightIntensity, layout, bounceColor: config.wallColor, spill: config.flashlightSpill ?? 0, toggle: toggleFlashlight }),
+    [flashlightIntensity, layout, config.wallColor, config.flashlightSpill, toggleFlashlight]
   );
 
   const lightPositions = useMemo(
-    () => lightFixtures.filter((f) => f.state !== "dead").map((f) => f.position),
-    [lightFixtures]
+    () =>
+      lightFixtures.filter((f) => f.state !== "dead").map(({ position: p }) => {
+        if (!stack) return p;
+        const [x, z] = stack.warp.point(p.x, p.z);
+        return { x, y: p.y, z };
+      }),
+    [lightFixtures, stack]
   );
 
   // Exponential proximity to nearest light. Recomputed in the per-frame
@@ -376,6 +416,12 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
 
   const printMazeASCII = useCallback(
     (maze: MazeCell[][]) => {
+      if (stack) {
+        const { x, y, z } = playerPosition;
+        console.log(printStorey(stack, x, y, z, cameraRotationRef.current.y));
+        return "This floor printed to console! (^v<> = you, # = doors, = and ! = railings, XX = nothing there, /> = the way up)";
+      }
+
       let output = "";
       const playerMazeX = Math.floor(playerPosition.x / cellSize);
       const playerMazeZ = Math.floor(playerPosition.z / cellSize);
@@ -467,28 +513,18 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
       console.log(output);
       return "Maze printed to console! (^v<> = your position & direction, # = doors, . = lights)";
     },
-    [playerPosition, cellSize, seed, config.doorFrequency, lightFixtures]
+    [stack, playerPosition, cellSize, seed, config.doorFrequency, lightFixtures]
   );
 
   const letMeOutOfHere = useCallback(() => {
-    const doors = listMazeDoors(
-      maze,
-      seed,
-      cellSize,
-      wallHeight,
-      config.doorFrequency,
-      config.halfHeightPartitions,
-      config.halfHeightFrequency,
-      mapData?.doors
-    );
-    const result = doors.map((d) => ({
+    const result = doorList.map((d) => ({
       game_door_id: d.id,
       label: `${d.direction} wall, cell (${d.cell.x}, ${d.cell.z})`,
       dest_url: d.dest_url,
     }));
     console.table(result);
     return result;
-  }, [maze, seed, cellSize, wallHeight, config.doorFrequency, config.halfHeightPartitions, config.halfHeightFrequency, mapData]);
+  }, [doorList]);
 
   useEffect(() => {
     (window as any).secretToEverybody = () => printMazeASCII(maze);
@@ -545,7 +581,7 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
                 exposure={config.exposure}
                 bloom={config.bloom}
               />
-              {flashlightIntensity > 0 && <Flashlight />}
+              {(flashlightUsed.current || hasDarkCorners) && <Flashlight />}
             </IfInSessionMode>
             {config.fog && (
               <fogExp2 attach="fog" args={[config.fog.color, config.fog.density]} />
@@ -558,6 +594,7 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
               cellSize={cellSize}
               pillars={pillars}
               doors={layout.doors}
+              stack={layout.stack}
               position={playerPosition}
               initialRotation={initialRotation}
               onPositionChange={handlePositionChange}
@@ -584,8 +621,9 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
       >
         <div>Use WASD or arrow keys to move</div>
         <div>Click to enable mouse look</div>
+        <div>F switches the flashlight{hasDarkCorners ? ". Some corners have no light" : ""}</div>
         {vrSupported && (
-          <div>Left stick moves, right stick turns, flashlight in your right hand</div>
+          <div>Left stick moves, right stick turns, flashlight in your right hand, trigger switches it</div>
         )}
         <button
           onClick={toggleFullscreen}

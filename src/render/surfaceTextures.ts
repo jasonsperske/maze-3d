@@ -196,6 +196,25 @@ const MATERIALS: Record<SurfaceMaterialName, string> = {
       return s;
     }`,
 
+  // Acoustic popcorn: sprayed on, never painted since.
+  popcorn: /* glsl */ `
+    Surface surface(vec2 uv) {
+      Surface s;
+      vec2 id;
+      float p = floor(uTile * 46.0);
+      float d = voronoi(uv, p, id).x;
+      float size = 0.25 + 0.55 * hash(id + 5.0);
+      float blob = 1.0 - smoothstep(size * 0.4, size, d);
+      float clump = fbm(uv + 0.3, floor(uTile * 9.0));
+      blob *= 0.55 + 0.6 * clump;
+      s.color = mix(uC1, uC0, blob) * (0.92 + 0.12 * fbm(uv, 5.0));
+      float damp = stain(uv, 3.0, 0.66 - uWear * 0.14);
+      s.color = mix(s.color, s.color * uC2, damp * uWear);
+      s.height = blob * 0.0055 + clump * 0.002;
+      s.rough = 1.0;
+      return s;
+    }`,
+
   // Floorboards along v, staggered, with dark gaps and a worn finish.
   planks: /* glsl */ `
     Surface surface(vec2 uv) {
@@ -483,6 +502,7 @@ const DEFAULT_CELLS: Record<SurfaceMaterialName, [number, number]> = {
   tile: [8, 8],
   concrete: [1, 1],
   slate: [1, 1],
+  popcorn: [1, 1],
 };
 
 export interface SurfaceTextures {

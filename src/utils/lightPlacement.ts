@@ -117,6 +117,11 @@ export function placeLights(
       continue;
     }
 
+    if (style === "flush-mount") {
+      out.push({ kind: "ceiling-sconce", state, cell: { x, z }, position: { x: cx, y: wallHeight - 0.16, z: cz } });
+      continue;
+    }
+
     if (style === "wall-sconce") {
       // Mount on a random present wall, high up, aimed into the room.
       const mounts = [
