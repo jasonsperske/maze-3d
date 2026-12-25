@@ -14,6 +14,8 @@ export interface FlashlightSettings {
   layout: MazeLayout;
   bounceColor: string;
   spill: number;
+  /** The switch: off, or back to how bright it last was. */
+  toggle: () => void;
 }
 
 export const FlashlightContext = createContext<FlashlightSettings | null>(null);

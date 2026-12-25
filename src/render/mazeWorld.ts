@@ -7,12 +7,20 @@ import { LightmapBaker, type BakeSurface } from "./lightmapBaker";
 import { buildMazeGeometry } from "./mazeGeometry";
 import { type MazeLayout } from "./mazeLayout";
 import { makeFixtureTexture, makeMazeMaterial, makeWorldUniforms, type WorldUniforms } from "./mazeMaterial";
+import { buildStackGeometry } from "./stackGeometry";
 import { renderPictures, renderSurface, withTarget, type SurfaceTextures } from "./surfaceTextures";
 
 /** Below this the floor is polished enough to be worth tracing reflections in. */
 const REFLECTIVE_ROUGHNESS = 0.75;
 const BAKE_PASSES_PER_FRAME = 3;
 const FADE_SECONDS = 1.6;
+/** How many storeys away furniture and banisters are still worth drawing. */
+const DETAIL_STOREYS = 3;
+/** Metres to the nearest part of a block before it swaps to its simpler version. */
+const LOD_DISTANCE = 7;
+/** Likewise for the flashlight's shadows: of whole floors, and of the fiddly bits. */
+const SHADOW_STOREYS = 2.6;
+const DETAIL_SHADOW_STOREYS = 1.1;
 
 interface LoadedSurface {
   map: THREE.Texture | null;
@@ -33,6 +41,8 @@ export class MazeWorld {
   private time = 0;
   private compiling: Promise<void> | null = null;
   private compiled = false;
+  /** Multi-storey levels: every copy of every block, with the height of its middle. */
+  private stacked: Array<{ mesh: THREE.Mesh; y: number; range: number; shadowRange: number; lod?: "near" | "far" }> = [];
 
   static async load(
     gl: THREE.WebGLRenderer,
@@ -103,8 +113,9 @@ export class MazeWorld {
       tile: s.tile,
     });
     const lights = fixtures
-      .map((f) => fixtureLight(f, layout.cellSize, layout.wallHeight, config.lightIntensity ?? 1))
-      .filter((l) => l !== null);
+      .map((f, i) => fixtureLight(f, layout.cellSize, ceilingOver(layout, i), config.lightIntensity ?? 1))
+      .filter((l) => l !== null)
+      .concat(layout.stack?.lights ?? []);
     this.baker = new LightmapBaker(
       gl,
       layout,
@@ -127,8 +138,9 @@ export class MazeWorld {
     white.needsUpdate = true;
     this.disposables.push(macro, fixtureTexture, white);
 
-    const geometry = buildMazeGeometry(layout, this.baker.atlas, config, fixtures, seed);
     const { uniforms } = this;
+    const { stack } = layout;
+    const storeys = stack !== undefined;
 
     // Created first on purpose: three draws opaque objects in material order,
     // and walls hide most of the floor and ceiling behind them.
@@ -139,8 +151,9 @@ export class MazeWorld {
       roughness: config.wallRoughness,
       normalScale: config.wallNormalScale,
       uniforms,
+      storeys,
     });
-    const propMaterial = makeMazeMaterial({ kind: "props", uniforms });
+    const propMaterial = makeMazeMaterial({ kind: "props", uniforms, storeys });
     const floorRoughness = config.floorRoughness ?? 1;
     const floorMaterial = makeMazeMaterial({
       kind: "surface",
@@ -149,8 +162,9 @@ export class MazeWorld {
       roughness: floorRoughness,
       normalScale: config.floorNormalScale,
       uniforms,
+      storeys,
       reflection:
-        floorRoughness < REFLECTIVE_ROUGHNESS
+        floorRoughness < REFLECTIVE_ROUGHNESS && !storeys
           ? {
               fixtures: fixtureTexture,
               wallMap: surfaces.wall.map ?? white,
@@ -170,8 +184,58 @@ export class MazeWorld {
       roughness: config.ceilingRoughness,
       normalScale: config.ceilingNormalScale,
       uniforms,
+      storeys,
     });
 
+    this.disposables.push(wallMaterial, propMaterial, floorMaterial, ceilingMaterial);
+    let pictureMaterial: THREE.Material | null = null;
+    if (paint) {
+      pictureMaterial = makeMazeMaterial({ kind: "picture", map: paint.map, detail: paint.detail, uniforms, storeys });
+      this.disposables.push(pictureMaterial);
+    }
+    this.group.visible = false;
+
+    if (stack) {
+      const materials = {
+        walls: wallMaterial, props: propMaterial, detail: propMaterial, lamps: propMaterial,
+        floor: floorMaterial, ceiling: ceilingMaterial, pictures: pictureMaterial,
+      };
+      // The building repeats above and below itself as far as the fog lets you see
+      const period = stack.storeys * stack.rise;
+      const sight = config.fog ? Math.min(60, 1.8 / config.fog.density) : 60;
+      const copies = Math.ceil(sight / period);
+      for (const block of buildStackGeometry(layout, stack, this.baker.atlas, config, seed)) {
+        this.disposables.push(block.geometry);
+        const material = materials[block.part];
+        if (!material) continue;
+        for (let k = -copies; k <= copies; k++) {
+          const y = k * period + (block.storey + 0.5) * stack.rise;
+          const small = block.part === "detail" || block.part === "pictures";
+          const range = small ? DETAIL_STOREYS * stack.rise : sight;
+          // The player never leaves the middle copy, so some are never in range
+          if (Math.max(y - period - 2, -y) > range) continue;
+          const mesh = new THREE.Mesh(block.geometry, material);
+          mesh.receiveShadow = true;
+          mesh.position.y = k * period;
+          mesh.updateMatrix();
+          mesh.matrixAutoUpdate = false;
+          this.group.add(mesh);
+          this.stacked.push({
+            mesh,
+            y,
+            range,
+            lod: block.lod,
+            shadowRange: stack.rise * (
+              block.part === "ceiling" || block.part === "pictures" ? 0
+                : block.part === "detail" ? DETAIL_SHADOW_STOREYS : SHADOW_STOREYS
+            ),
+          });
+        }
+      }
+      return;
+    }
+
+    const geometry = buildMazeGeometry(layout, this.baker.atlas, config, fixtures, seed);
     const add = (g: THREE.BufferGeometry, m: THREE.Material, castShadow: boolean) => {
       const mesh = new THREE.Mesh(g, m);
       mesh.castShadow = castShadow;
@@ -184,15 +248,7 @@ export class MazeWorld {
     geometry.props.forEach((g) => add(g, propMaterial, true));
     add(geometry.floor, floorMaterial, false);
     add(geometry.ceiling, ceilingMaterial, false);
-    this.disposables.push(wallMaterial, propMaterial, floorMaterial, ceilingMaterial);
-
-    if (geometry.pictures && paint) {
-      const material = makeMazeMaterial({ kind: "picture", map: paint.map, detail: paint.detail, uniforms });
-      add(geometry.pictures, material, false);
-      this.disposables.push(material);
-    }
-
-    this.group.visible = false;
+    if (geometry.pictures && pictureMaterial) add(geometry.pictures, pictureMaterial, false);
   }
 
   /** Continues the bake, then fades the lights up and keeps the tubes flickering. */
@@ -201,6 +257,16 @@ export class MazeWorld {
     if (!this.baker.done) this.baker.step(gl, BAKE_PASSES_PER_FRAME);
     if (!this.baker.done || !this.compiled) return;
     this.group.visible = true;
+    for (const { mesh, y, range, shadowRange, lod } of this.stacked) {
+      const distance = Math.abs(y - camera.position.y);
+      mesh.visible = distance < range;
+      if (lod && mesh.visible) {
+        const { center, radius } = mesh.geometry.boundingSphere!;
+        const away = Math.hypot(center.x - camera.position.x, center.y + mesh.position.y - camera.position.y, center.z - camera.position.z);
+        mesh.visible = away - radius < LOD_DISTANCE === (lod === "near");
+      }
+      mesh.castShadow = distance < shadowRange;
+    }
     this.time += Math.min(delta, 0.1);
     this.uniforms.uFade.value = THREE.MathUtils.smoothstep(this.time, 0.1, FADE_SECONDS);
     this.uniforms.uFlick.value.set(flicker(this.time, 0), flicker(this.time, 37.7));
@@ -225,6 +291,14 @@ export class MazeWorld {
     for (const d of this.disposables) d.dispose();
     this.group.clear();
   }
+}
+
+/** Height of the ceiling a fixture hangs from. */
+function ceilingOver(layout: MazeLayout, fixture: number): number {
+  const { stack } = layout;
+  if (!stack) return layout.wallHeight;
+  const { storey, fixture: { cell } } = stack.fixtures[fixture];
+  return storey * stack.rise + stack.ceiling(cell.x, cell.z, storey);
 }
 
 /** A failing ballast: steady hum, broken by bursts of stutter and brief dropouts. */

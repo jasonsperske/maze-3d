@@ -74,6 +74,9 @@ export function FlashlightBeam({ aim, shadowSize = 1024 }: FlashlightBeamProps) 
     const { position, direction } = scratch.current;
     aim(position, direction, delta);
     if (!spot.current || !bounce.current) return;
+    // Switched off, the light stays in the scene so that switching it on again
+    // doesn't recompile every material, but its shadows aren't worth drawing.
+    spot.current.shadow.autoUpdate = intensity > 0;
     spot.current.position.copy(position);
     scatter.current?.position.copy(position);
     target.position.copy(position).addScaledVector(direction, 10);

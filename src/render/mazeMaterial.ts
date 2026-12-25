@@ -2,6 +2,8 @@ import * as THREE from "three";
 import { type LightFixture } from "../utils/lightPlacement";
 import { ATLAS_GLSL, TRACE_GLSL, type LightmapAtlas } from "./lightmapAtlas";
 import { emitterPosition, fixtureColor, flickerChannel, panelSize } from "./fixtures";
+import { stackVector } from "./lightmapBaker";
+import { STACK_DEFINES, planLookup } from "./stackLayout";
 import { type MazeLayout } from "./mazeLayout";
 
 /** Uniforms shared by every material in the maze (and the dust). */
@@ -34,6 +36,8 @@ export function makeWorldUniforms(
     uWalls: { value: walls },
     uPillarHalf: { value: (layout.pillars[0]?.size ?? 0) / 2 },
     uMacro: { value: makeMacroNoise() },
+    uStack: { value: stackVector(layout, atlas) },
+    ...planLookup(layout),
   };
 }
 
@@ -193,7 +197,12 @@ const METALNESS = /* glsl */ `
 const MACRO = /* glsl */ `
   #include <color_fragment>
   #ifdef MAZE_MACRO
-    vec2 macroUv = (vWorldPos.xz + vWorldPos.yy * vec2(0.31, 0.17)) * 0.043;
+    vec3 macroPos = vWorldPos;
+    #ifdef HAS_STOREYS
+      // Repeats of the building must look the same, or crossing between them shows
+      macroPos.y = mod(macroPos.y + 0.05, uStack.x * uGrid.w);
+    #endif
+    vec2 macroUv = (macroPos.xz + macroPos.yy * vec2(0.31, 0.17)) * 0.043;
     vec4 macro = texture2D(uMacro, macroUv);
     float broad = texture2D(uMacro, macroUv * 0.31 + 0.4).g;
     diffuseColor.rgb *= 0.72 + 0.34 * macro.r + 0.24 * broad;
@@ -249,7 +258,11 @@ const FOG = /* glsl */ `
       for (int i = 0; i < 4; i++) {
         vec3 q = cameraPosition + ray * (reach * (float(i) + jitter) * 0.25);
         // One read each: the second flicker channel is lost in the air anyway
-        vec4 lit = textureLod(uLight0, q.xz * uAtlas.x / uAtlasSize, 0.0);
+        #ifdef HAS_STOREYS
+          vec4 lit = textureLod(uLight0, lmAddress(toPlan(q), vec3(0.0, 1.0, 0.0)), 0.0);
+        #else
+          vec4 lit = textureLod(uLight0, q.xz * uAtlas.x / uAtlasSize, 0.0);
+        #endif
         air += lit.rgb + uFlickColor * (lit.a * uFlick.x);
       }
       air *= uFade * 0.25 * uHaze * (1.0 - exp(-dist * 0.09));
@@ -270,6 +283,8 @@ export interface MazeMaterialOptions {
   roughness?: number;
   normalScale?: number;
   uniforms: WorldUniforms;
+  /** Multi-storey level. */
+  storeys?: boolean;
   reflection?: {
     fixtures: THREE.Texture;
     wallMap: THREE.Texture;
@@ -299,6 +314,7 @@ export function makeMazeMaterial(o: MazeMaterialOptions): THREE.MeshStandardMate
   const defines: Record<string, string> = { STANDARD: "" };
   if (o.kind === "props") defines.MAZE_PROPS = "";
   if (o.kind === "surface") defines.MAZE_MACRO = "";
+  if (o.storeys) Object.assign(defines, STACK_DEFINES);
   const uniforms: Record<string, THREE.IUniform> = { ...o.uniforms };
   if (o.reflection) {
     defines.MAZE_REFLECT = "";

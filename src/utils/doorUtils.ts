@@ -19,6 +19,39 @@ function makeSeededRandom(seed: number): () => number {
   };
 }
 
+// How far inside the door the player spawns — must exceed TRIGGER_DEPTH (1.0)
+// in FirstPersonController so they don't immediately re-trigger the door.
+const ENTRY_OFFSET = 1.5;
+const PLAYER_Y = 1.7;
+
+// Rotation Y (Three.js YXZ Euler, default camera faces -Z):
+//   north door → face south (+Z) → π
+//   south door → face north (-Z) → 0
+//   east  door → face west (-X) → π/2
+//   west  door → face east (+X) → -π/2
+const ENTRY_ROTATION_Y: Record<DoorEntry['direction'], number> = {
+  north:  Math.PI,
+  south:  0,
+  east:   Math.PI / 2,
+  west:  -Math.PI / 2,
+};
+
+/** Link that drops the player just inside the door at (px, pz), eyes at `y`. */
+export function doorEntryUrl(seed: number, direction: DoorEntry['direction'], px: number, y: number, pz: number): string {
+  const pos = {
+    x: px + (direction === 'west' ? ENTRY_OFFSET : direction === 'east' ? -ENTRY_OFFSET : 0),
+    y,
+    z: pz + (direction === 'north' ? ENTRY_OFFSET : direction === 'south' ? -ENTRY_OFFSET : 0),
+  };
+  const state = { seed, position: pos, rotation: { x: 0, y: ENTRY_ROTATION_Y[direction], z: 0 } };
+  return (
+    window.location.origin +
+    window.location.pathname +
+    '?hash=' +
+    btoa(JSON.stringify(state))
+  );
+}
+
 export function listMazeDoors(
   maze: MazeCell[][],
   seed: number,
@@ -35,43 +68,6 @@ export function listMazeDoors(
   const halfRandom = makeSeededRandom(seed ^ 0xf00d);
   const doors: DoorEntry[] = [];
   const seenPositions = new Set<string>();
-
-  // How far inside the door the player spawns — must exceed TRIGGER_DEPTH (1.0)
-  // in FirstPersonController so they don't immediately re-trigger the door.
-  const ENTRY_OFFSET = 1.5;
-  const PLAYER_Y = 1.7;
-
-  // Rotation Y (Three.js YXZ Euler, default camera faces -Z):
-  //   north door → face south (+Z) → π
-  //   south door → face north (-Z) → 0
-  //   east  door → face west (-X) → π/2
-  //   west  door → face east (+X) → -π/2
-  const entryRotationY: Record<'north' | 'south' | 'east' | 'west', number> = {
-    north:  Math.PI,
-    south:  0,
-    east:   Math.PI / 2,
-    west:  -Math.PI / 2,
-  };
-
-  const buildEntryUrl = (
-    direction: 'north' | 'south' | 'east' | 'west',
-    px: number,
-    pz: number
-  ): string => {
-    const rotY = entryRotationY[direction];
-    const pos = {
-      x: px + (direction === 'west' ? ENTRY_OFFSET : direction === 'east' ? -ENTRY_OFFSET : 0),
-      y: PLAYER_Y,
-      z: pz + (direction === 'north' ? ENTRY_OFFSET : direction === 'south' ? -ENTRY_OFFSET : 0),
-    };
-    const state = { seed, position: pos, rotation: { x: 0, y: rotY, z: 0 } };
-    return (
-      window.location.origin +
-      window.location.pathname +
-      '?hash=' +
-      btoa(JSON.stringify(state))
-    );
-  };
 
   const checkWall = (
     x: number,
@@ -101,7 +97,7 @@ export function listMazeDoors(
       cell: { x, z },
       direction,
       position: { x: px, y: wallHeight / 2, z: pz },
-      dest_url: buildEntryUrl(direction, px, pz),
+      dest_url: doorEntryUrl(seed, direction, px, PLAYER_Y, pz),
     });
   };
 

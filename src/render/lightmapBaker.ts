@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { type MazeLayout } from "./mazeLayout";
 import { ATLAS_GLSL, TRACE_GLSL, makeAtlas, type LightmapAtlas } from "./lightmapAtlas";
+import { STACK_DEFINES, makeStackTextures, wrapLights } from "./stackLayout";
 import { withTarget } from "./surfaceTextures";
 
 /** A static light, already reduced to what the baker needs. */
@@ -32,6 +33,8 @@ const RAYS_PER_PASS = 8;
 const MAX_LIGHTS_PER_CELL = 24;
 const DIRECT_DENSITY = 8;
 const INDIRECT_DENSITY = 4;
+/** Several storeys share one atlas, so each gets a little less of it. */
+const STACK_DENSITY = 6;
 
 const VERTEX = /* glsl */ `
   void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }
@@ -39,6 +42,72 @@ const VERTEX = /* glsl */ `
 
 const DECODE_GLSL = /* glsl */ `
   // Inverse of lmAddress: which surface point does this texel light?
+  #ifdef HAS_STOREYS
+  bool decodeTexel(vec2 px, out vec3 p, out vec3 n) {
+    float cs = uGrid.z, H = uGrid.w;
+    vec2 page = floor(px / pageSize(uAtlas));
+    float s = page.y * uStack.z + page.x;
+    if (s >= uStack.x) return false;
+    px -= page * pageSize(uAtlas);
+    ivec2 grid = ivec2(uGrid.xy);
+    if (px.y < uAtlas.w) {
+      bool ceiling = px.x >= uAtlas.y;
+      vec2 xz = (px - vec2(ceiling ? uAtlas.y : 0.0, 0.0)) / uAtlas.x;
+      if (xz.x > uGrid.x * cs) return false;
+      ivec2 c = min(ivec2(floor(xz / cs)), grid - 1);
+      vec4 here = cellAt(c, s);
+      float code = here.b;
+      // Under the shut-off side of a diagonal, borrow from the side that shows
+      vec2 corner = cornerOf(here);
+      vec2 f = xz / cs - vec2(c);
+      xz -= corner * max(0.0, behind(corner, f) + 0.04) * 0.5 * cs;
+      float y = ceiling ? ceilingOf(here) - 0.01 : code > 1.5 ? rampHeight(code, xz / cs - vec2(c)) + 0.03 : 0.01;
+      p = vec3(xz.x, s * H + min(y, H - 0.005), xz.y);
+      n = vec3(0.0, ceiling ? -1.0 : 1.0, 0.0);
+      return true;
+    }
+    float side = px.x >= uAtlas.y ? 1.0 : -1.0;
+    float along = (px.x - (side > 0.0 ? uAtlas.y : 0.0)) / uAtlas.x;
+    float row = px.y - uAtlas.w;
+    float line = floor(row / uAtlas.z);
+    float y = clamp((row - line * uAtlas.z - 0.5) / (uAtlas.z - 1.0), 0.004, 0.996) * H;
+    if (line > uGrid.x + uGrid.y + 1.5) {
+      float row = line - uGrid.x - uGrid.y - 2.0;
+      float column = floor(along / cs);
+      if (column >= uGrid.x) return false;
+      vec4 here = cellAt(ivec2(int(column), int(row)), s);
+      // Just past the end of a diagonal: carry its last texels on a little
+      if (cornerOf(here).x == 0.0) {
+        float next = column + (along / cs - column < 0.5 ? -1.0 : 1.0);
+        if (next < 0.0 || next >= uGrid.x || abs(along - max(column, next) * cs) > 0.6) return false;
+        here = cellAt(ivec2(int(next), int(row)), s);
+        along = clamp(along, next * cs + 0.05, (next + 1.0) * cs - 0.05);
+        column = next;
+      }
+      vec2 corner = cornerOf(here);
+      if (corner.x == 0.0 || corner.y * side > 0.0) return false;
+      float f = clamp(along / cs - column, 0.02, 0.98);
+      p = vec3((column + f) * cs, s * H + min(y, ceilingOf(here) - 0.02), (row + 0.5 - corner.y * corner.x * (f - 0.5)) * cs + side * 0.11);
+      n = vec3(-corner.x, 0.0, -corner.y) * 0.70710678;
+      return true;
+    }
+    bool xWall = line <= uGrid.x;
+    if (!xWall) line -= uGrid.x + 1.0;
+    if (along > (xWall ? uGrid.y : uGrid.x) * cs) return false;
+    float across = line * cs + side * 0.105;
+    if (across < 0.0 || across > (xWall ? uGrid.x : uGrid.y) * cs) return false;
+    vec2 xz = xWall ? vec2(across, along) : vec2(along, across);
+    ivec2 c = min(ivec2(floor(xz / cs)), grid - 1);
+    // Rows inside the floor above or a ramp below borrow from the nearest open air
+    vec4 here = cellAt(c, s);
+    if (hasSlab(cellAt(c, s + 1.0))) y = min(y, ceilingOf(here) - 0.02);
+    float code = here.b;
+    if (code > 1.5) y = max(y, min(rampHeight(code, xz / cs - vec2(c)) + 0.05, H - 0.02));
+    p = vec3(xz.x, s * H + y, xz.y);
+    n = xWall ? vec3(side, 0.0, 0.0) : vec3(0.0, 0.0, side);
+    return true;
+  }
+  #else
   bool decodeTexel(vec2 px, out vec3 p, out vec3 n) {
     float cs = uGrid.z;
     if (px.y < uAtlas.w) {
@@ -84,6 +153,7 @@ const DECODE_GLSL = /* glsl */ `
     n = xWall ? vec3(side, 0.0, 0.0) : vec3(0.0, 0.0, side);
     return true;
   }
+  #endif
 
   float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 `;
@@ -108,6 +178,9 @@ const DIRECT_FRAGMENT = /* glsl */ `
     vec3 p, n;
     if (!decodeTexel(gl_FragCoord.xy, p, n)) return;
     ivec2 cell = clamp(ivec2(floor((p.xz + n.xz * 0.05) / uGrid.z)), ivec2(0), ivec2(uGrid.xy) - 1);
+    #ifdef HAS_STOREYS
+      cell.y += int(floor(p.y / uGrid.w)) * int(uGrid.y);
+    #endif
 
     for (int k = 0; k < ${MAX_LIGHTS_PER_CELL}; k++) {
       int id = int(texelFetch(uLightIndex, ivec2(cell.x * ${MAX_LIGHTS_PER_CELL} + k, cell.y), 0).r);
@@ -194,6 +267,11 @@ const GATHER_FRAGMENT = /* glsl */ `
 
       // Ambient is an occluded constant: open space gets all of it, corners don't.
       float open = dist < 0.0 ? 1.0 : smoothstep(0.0, 2.2, dist);
+      #ifdef HAS_STOREYS
+        // What a dark corner sees of itself is dark. Only its way out isn't.
+        vec3 seen = p + rd * max(dist - 0.02, 0.0);
+        if (dist >= 0.0 && flagged(cellAt(ivec2(floor(seen.xz / uGrid.z)), floor(seen.y / uGrid.w)), DARK)) open = 0.0;
+      #endif
       vec3 e = vec3(uAmbient * open);
       vec2 flick = vec2(0.0);
 
@@ -251,10 +329,14 @@ const COMPOSE_FRAGMENT = /* glsl */ `
     vec3 p, n;
     if (!decodeTexel(gl_FragCoord.xy, p, n)) return;
     ivec2 c = ivec2(floor((p.xz + n.xz * 0.05) / uGrid.z));
+    #ifdef HAS_STOREYS
+      c.y += int(floor(p.y / uGrid.w)) * (int(uGrid.y) + 1);
+    #endif
     vec4 here = texelFetch(uWalls, c, 0);
     float east = texelFetch(uWalls, c + ivec2(1, 0), 0).r;
     float south = texelFetch(uWalls, c + ivec2(0, 1), 0).g;
     if (abs(n.x) < 0.5) p.x = keepSide(p.x, here.r, east);
+    else if (abs(n.x) < 0.8) p.x = keepSide(p.x, 1.0, 1.0);
     if (abs(n.z) < 0.5) p.z = keepSide(p.z, here.g, south);
 
     vec2 uv = lmAddressIn(p, n, uPrevAtlas, uPrevAtlasSize);
@@ -278,6 +360,14 @@ function makeTarget(atlas: LightmapAtlas): THREE.WebGLRenderTarget {
 
 function atlasVector(a: LightmapAtlas): THREE.Vector4 {
   return new THREE.Vector4(a.density, a.stripWidth, a.stripRows, a.stripTop);
+}
+
+/** Storeys, slab thickness, atlas columns, ceiling height: uStack in the shaders. */
+export function stackVector(layout: MazeLayout, atlas: LightmapAtlas): THREE.Vector4 {
+  const { stack } = layout;
+  return stack
+    ? new THREE.Vector4(stack.storeys, stack.slab, atlas.columns, stack.clear)
+    : new THREE.Vector4(1, 0, 1, layout.wallHeight);
 }
 
 function halton(index: number, base: number): number {
@@ -341,26 +431,32 @@ function makeLightTextures(layout: MazeLayout, lights: BakeLight[]) {
   // Strongest lights that can reach each cell, so texels never loop over the
   // whole maze.
   const { nx, nz, cellSize } = layout;
-  const index = new Float32Array(nx * MAX_LIGHTS_PER_CELL * nz).fill(-1);
-  for (let z = 0; z < nz; z++) {
+  const storeys = layout.stack?.storeys ?? 1;
+  const rows = nz * storeys;
+  const index = new Float32Array(nx * MAX_LIGHTS_PER_CELL * rows).fill(-1);
+  for (let row = 0; row < rows; row++) {
+    const z = row % nz;
+    const storey = Math.floor(row / nz);
     for (let x = 0; x < nx; x++) {
       const near = lights
         .map((l, i) => {
           const dx = Math.max(0, Math.abs(l.position.x - (x + 0.5) * cellSize) - cellSize / 2);
           const dz = Math.max(0, Math.abs(l.position.z - (z + 0.5) * cellSize) - cellSize / 2);
-          const d = Math.hypot(dx, dz);
+          // A lamp on another storey has to find a hole to shine through
+          const floors = layout.stack ? Math.abs(Math.floor(l.position.y / layout.stack.rise) - storey) : 0;
+          const d = Math.hypot(dx, dz) + floors * 4;
           return { i, d, reach: d < l.range };
         })
         .filter((e) => e.reach)
         .sort((a, b) => a.d - b.d)
         .slice(0, MAX_LIGHTS_PER_CELL);
       near.forEach((e, k) => {
-        index[(z * nx + x) * MAX_LIGHTS_PER_CELL + k] = e.i;
+        index[(row * nx + x) * MAX_LIGHTS_PER_CELL + k] = e.i;
       });
     }
   }
   const indexTex = new THREE.DataTexture(
-    index, nx * MAX_LIGHTS_PER_CELL, nz, THREE.RedFormat, THREE.FloatType
+    index, nx * MAX_LIGHTS_PER_CELL, rows, THREE.RedFormat, THREE.FloatType
   );
   indexTex.needsUpdate = true;
   return { lightTex, indexTex };
@@ -395,12 +491,13 @@ export class LightmapBaker {
     ambient: number
   ) {
     const maxSize = Math.min(4096, gl.capabilities.maxTextureSize);
-    this.atlas = makeAtlas(layout, DIRECT_DENSITY, maxSize);
+    this.atlas = makeAtlas(layout, layout.stack ? STACK_DENSITY : DIRECT_DENSITY, maxSize);
     const low = makeAtlas(layout, Math.min(INDIRECT_DENSITY, this.atlas.density), maxSize);
 
     this.target = makeTarget(this.atlas);
-    this.wallTexture = makeWallTexture(layout);
-    const { lightTex, indexTex } = makeLightTextures(layout, lights);
+    const stackTextures = layout.stack && makeStackTextures(layout.stack);
+    this.wallTexture = stackTextures?.walls ?? makeWallTexture(layout);
+    const { lightTex, indexTex } = makeLightTextures(layout, layout.stack ? wrapLights(layout.stack, lights) : lights);
     const white = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
     white.needsUpdate = true;
 
@@ -412,12 +509,15 @@ export class LightmapBaker {
     const defines: Record<string, string> = {};
     if (layout.pillars.length) defines.HAS_PILLARS = "";
     if (layout.maxHeight > layout.wallHeight) defines.HAS_CHAMBERS = "";
+    if (layout.stack) Object.assign(defines, STACK_DEFINES);
     const common = (atlas: LightmapAtlas) => ({
       uGrid: { value: new THREE.Vector4(layout.nx, layout.nz, layout.cellSize, layout.maxHeight) },
       uAtlas: { value: atlasVector(atlas) },
       uAtlasSize: { value: new THREE.Vector2(atlas.width, atlas.height) },
       uWalls: { value: this.wallTexture },
       uPillarHalf: { value: (layout.pillars[0]?.size ?? 0) / 2 },
+      uStack: { value: stackVector(layout, atlas) },
+      uBoxes: { value: stackTextures?.boxes ?? null },
     });
     const material = (fragmentShader: string, uniforms: Record<string, THREE.IUniform>) => {
       const m = new THREE.ShaderMaterial({
@@ -503,6 +603,7 @@ export class LightmapBaker {
     this.passes.push((r) => this.draw(r, compose, this.target, false));
 
     this.disposables.push(geometry, lightTex, indexTex, white);
+    if (stackTextures) this.disposables.push(stackTextures.boxes);
   }
 
   /** Build the bake shaders off the main thread where the browser allows it. */

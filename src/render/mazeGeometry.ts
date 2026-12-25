@@ -3,11 +3,11 @@ import { type LevelConfig } from "../types/LevelConfig";
 import { type LightFixture } from "../utils/lightPlacement";
 import { makeSeededRandom } from "../utils/seededRandom";
 import { GeometryBuffer, type PropStyle } from "./geometryBuffer";
+import { HALF_THICKNESS, addDoor, addPicture, doorStyles, style } from "./wallDecor";
 import { addFixture } from "./fixtures";
 import { type LightmapAtlas } from "./lightmapAtlas";
 import { type MazeLayout, type WallSegment } from "./mazeLayout";
 
-const HALF_THICKNESS = 0.1;
 /** Cells per merged block: small enough to cull, big enough to batch. */
 const CHUNK = 5;
 
@@ -20,12 +20,6 @@ export interface MazeGeometry {
   floor: THREE.BufferGeometry;
   ceiling: THREE.BufferGeometry;
 }
-
-const style = (color: string, roughness: number, metalness = 0): PropStyle => ({
-  color: new THREE.Color(color),
-  roughness,
-  metalness,
-});
 
 export function buildMazeGeometry(
   layout: MazeLayout,
@@ -48,16 +42,10 @@ export function buildMazeGeometry(
   const full = style(config.wallColor, 1);
   const half = style(config.halfHeightColor, 1);
   const trim = config.trim ? style(config.trim.color, config.trim.roughness ?? 0.6) : null;
-  const frame = style(config.trim?.color ?? config.doorStyle?.color ?? "#4a3423", 0.5);
   const cap = trim ?? style("#3b3226", 0.6);
-  const door = style(config.doorStyle?.color ?? "#5e3a20", 0.45);
-  const doorPanel = config.doorStyle ? door : style("#4d2f19", 0.5);
-  const plainDoors = config.doorStyle?.plain ?? false;
-  const brass = style("#9a7b3f", 0.35, 0.8);
-  const steel = style("#3a3a38", 0.4, 0.7);
+  const doorLook = doorStyles(config);
   const pictureFrame = style(config.pictures?.frameColor ?? "#5a4030", 0.42);
   const pictures = make();
-  const canvas = style("#ffffff", 1);
 
   // Both cells roll for doors/pictures on their own streams; decoration that
   // nothing else replicates gets its own.
@@ -161,47 +149,7 @@ export function buildMazeGeometry(
       }
 
       if (isDoor) {
-        // Casing
-        const o = HALF_THICKNESS + 0.03;
-        const j = side * 0.02;
-        local(props, mid - doorHalf - 0.09, mid - doorHalf + 0.012, 0, doorTop, j, side * o, frame, side);
-        local(props, mid + doorHalf - 0.012, mid + doorHalf + 0.09, 0, doorTop, j, side * o, frame, side);
-        local(props, mid - doorHalf - 0.11, mid + doorHalf + 0.11, doorTop - 0.012, doorTop + 0.1, j, side * (o + 0.012), frame, side);
-        // Leaf: slab with stiles and rails standing proud of four panels
-        const slab = side * 0.03;
-        const proud = side * 0.045;
-        const w0 = mid - doorHalf + 0.014;
-        const w1 = mid + doorHalf - 0.014;
-        const y0 = 0.018;
-        const y1 = doorTop - 0.014;
-        local(props, w0, w1, y0, y1, 0, slab, doorPanel, side);
-        if (!plainDoors) {
-          const stile = 0.1;
-          const rails = [y0, y0 + 0.2, y1 * 0.44, y1 * 0.44 + 0.13, y1 - 0.12, y1];
-          for (const [s0, s1] of [[w0, w0 + stile], [mid - 0.04, mid + 0.04], [w1 - stile, w1]]) {
-            local(props, s0, s1, y0, y1, slab, proud, door, side);
-          }
-          for (let i = 0; i < rails.length; i += 2) {
-            local(props, w0, w1, rails[i], rails[i + 1], slab, proud, door, side);
-          }
-        }
-        const hinge = hingeRoll < 0.5 ? 1 : -1;
-        const knobS = mid + hinge * (doorHalf - 0.07);
-        const knob = (d: number): THREE.Matrix4 =>
-          axis === "x"
-            ? new THREE.Matrix4().makeTranslation(plane + side * d, 0.98, knobS)
-            : new THREE.Matrix4().makeTranslation(knobS, 0.98, plane + side * d);
-        const ln: [number, number, number] = axis === "x" ? [side, 0, 0] : [0, 0, side];
-        local(props, knobS - 0.024, knobS + 0.024, 0.88, 1.06, proud, side * 0.05, brass, side);
-        props.geometry(new THREE.SphereGeometry(0.03, 12, 8), knob(0.095), brass, ln);
-        local(props, knobS - 0.009, knobS + 0.009, 0.971, 0.989, side * 0.05, side * 0.08, steel, side);
-        // Some doors have a light on behind them.
-        if (glowRoll < (config.doorStyle?.glow ?? 0.4)) {
-          local(props, w0, w1, 0.001, y0, 0, side * 0.02, {
-            color: new THREE.Color("#ffcf8f"), roughness: 1, emissive: 1.6,
-            flicker: glowRoll < 0.05 ? 1 : 0,
-          }, side);
-        }
+        addDoor(props, local, { axis, plane, side, mid, doorHalf, doorTop, hingeRoll, glowRoll, floor: 0 }, doorLook);
       }
 
       if (segment.kind === "full" && carvingRandom() < (config.carvings ?? 0)) {
@@ -210,37 +158,7 @@ export function buildMazeGeometry(
 
       // Framed pictures: each face rolls independently.
       if (config.pictures && segment.kind === "full" && pictureRandom() < config.pictures.frequency) {
-        const sizes = [[0.65, 0.85], [0.9, 0.7], [0.55, 0.65], [0.75, 1.0]];
-        const [pw, ph] = sizes[Math.floor(pictureRandom() * sizes.length)];
-        const cy = 1.55 + (pictureRandom() - 0.5) * 0.2;
-        const at = mid + (pictureRandom() - 0.5) * Math.max(0, cs - pw - 1.8);
-        const subject = Math.floor(pictureRandom() * 8);
-        const m = 0.055;
-        const back = side * HALF_THICKNESS;
-        const front = side * (HALF_THICKNESS + 0.035);
-        const [s0, s1, y0, y1] = [at - pw / 2, at + pw / 2, cy - ph / 2, cy + ph / 2];
-        local(props, s0, s1, y0, y0 + m, back, front, pictureFrame, side);
-        local(props, s0, s1, y1 - m, y1, back, front, pictureFrame, side);
-        local(props, s0, s0 + m, y0, y1, back, front, pictureFrame, side);
-        local(props, s1 - m, s1, y0, y1, back, front, pictureFrame, side);
-        const gilt = side * (HALF_THICKNESS + 0.022);
-        for (const [g0, g1, q0, q1] of [
-          [s0 + m, s1 - m, y0 + m, y0 + m + 0.012],
-          [s0 + m, s1 - m, y1 - m - 0.012, y1 - m],
-          [s0 + m, s0 + m + 0.012, y0 + m, y1 - m],
-          [s1 - m - 0.012, s1 - m, y0 + m, y1 - m],
-        ]) local(props, g0, g1, q0, q1, back, gilt, brass, side);
-
-        const [l, r] = (axis === "x" ? side > 0 : side < 0) ? [s1 - m, s0 + m] : [s0 + m, s1 - m];
-        const d = plane + side * (HALF_THICKNESS + 0.012);
-        const pt = (s: number, y: number): [number, number, number] => (axis === "x" ? [d, y, s] : [s, y, d]);
-        const [u, v] = [(subject % 4) / 4, Math.floor(subject / 4) / 2];
-        pictures.quad(
-          [pt(l, y0 + m), pt(r, y0 + m), pt(r, y1 - m), pt(l, y1 - m)],
-          axis === "x" ? [side, 0, 0] : [0, 0, side],
-          canvas,
-          [u, v, u + 0.25, v, u + 0.25, v + 0.5, u, v + 0.5]
-        );
+        addPicture(props, pictures, local, { axis, plane, side, mid, width: cs, floor: 0 }, pictureFrame, pictureRandom);
       }
     }
 

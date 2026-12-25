@@ -96,7 +96,7 @@ export function fixtureLight(
 const UP: [number, number, number] = [0, 1, 0];
 const DOWN: [number, number, number] = [0, -1, 0];
 
-export function addFixture(out: GeometryBuffer, f: LightFixture, cellSize: number, wallHeight: number) {
+export function addFixture(out: GeometryBuffer, f: LightFixture, cellSize: number, wallHeight: number, coarse = false) {
   const flicker = flickerChannel(f);
   const dead = f.state === "dead";
   const { x, y, z } = f.position;
@@ -107,7 +107,7 @@ export function addFixture(out: GeometryBuffer, f: LightFixture, cellSize: numbe
       : { color: fixtureColor(f.kind), roughness: 0.4, emissive: strength, flicker };
   const place = (px: number, py: number, pz: number) => new THREE.Matrix4().makeTranslation(px, py, pz);
   const cylinder = (rt: number, rb: number, ch: number, m: THREE.Matrix4, s: PropStyle, ln = DOWN) =>
-    out.geometry(new THREE.CylinderGeometry(rt, rb, ch, 14), m, s, ln);
+    out.geometry(new THREE.CylinderGeometry(rt, rb, ch, coarse ? 7 : 14), m, s, ln);
 
   switch (f.kind) {
     case "fluorescent": {
@@ -149,7 +149,7 @@ export function addFixture(out: GeometryBuffer, f: LightFixture, cellSize: numbe
     case "ceiling-sconce":
       cylinder(0.17, 0.17, 0.05, place(x, h - 0.025, z), DARK_METAL);
       out.geometry(
-        new THREE.SphereGeometry(0.15, 16, 8, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2).scale(1, 0.6, 1),
+        new THREE.SphereGeometry(0.15, coarse ? 7 : 16, coarse ? 2 : 8, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2).scale(1, 0.6, 1),
         place(x, h - 0.05, z),
         glow(6),
         DOWN

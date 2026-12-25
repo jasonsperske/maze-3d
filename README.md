@@ -68,8 +68,10 @@ npm run dev
 ### Usage
 - Visit `http://localhost:5173/` for a random maze
 - Visit `http://localhost:5173/?seed=123` for a specific maze
+- Visit `http://localhost:5173/level/6/house` for stairs, ramps and pits
+- Press F to switch the flashlight on or off
 - Click to capture mouse, then use WASD to move and mouse to look around
-- On a headset, click "Enter VR": left stick moves, right stick turns, and the flashlight follows your right hand
+- On a headset, click "Enter VR": left stick moves, right stick turns, and the flashlight follows your right hand (trigger or pinch switches it)
 - Walk into doors to trigger transitions (currently mocked for development)
 
 ### Getting inside it
@@ -152,6 +154,44 @@ Navigate to `/level/<name>` — for example `/level/1` loads `public/static/leve
 | `carvings` | 0–1 | `0` | Chance that a wall face carries blind doorways, ribs or bosses, many left half cut |
 | `doorStyle` | object | — | `{ "color", "plain", "glow" }` — `plain` drops the panels, `glow` is the fraction lit from behind |
 
+### Levels with more than one floor
+
+Add a `layers` block and the level is built as a stack of storeys joined by
+stairs and ramps, with pits cut through them and furniture against the walls:
+
+```json
+"layers": { "storeys": 5, "size": [14, 14], "stairs": 2, "ramps": 1, "pits": 3 }
+```
+
+The storeys wrap. The stairs up from the top one arrive at the bottom one, and a
+pit runs through all of them, so there is no bottom: walk through a gap in the
+railing and you keep falling until it goes dark and you wake up on another floor.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `storeys` | integer | `5` | Distinct storeys before they repeat, at least 3 |
+| `size` | [x, z] | `[14, 14]` | Footprint in cells, at least 8 each way |
+| `stairs` / `ramps` | integer | `2` / `1` | Flights up from each storey. There is always at least one |
+| `pits` | integer | `3` | Shafts through every storey |
+| `pitSize` | [min, max] | `[2, 3]` | Shaft side length, in cells |
+| `overlooks` | integer | `4` | Double-height rooms you can look down into, and survive falling into |
+| `openness` | 0–1 | `0.5` | How freely rooms open into each other |
+| `irregularity` | 0–1 | `0.8` | How far the plan is bent off square: uneven room sizes, leaning walls, corners cut off. `0` is a grid |
+| `hallways` | integer | `2` | Long hallways on each storey, each ending in a room that comes to a point or fans out |
+| `dimHallways` | 0–1 | `0.7` | Chance that a long hallway is lit at its ends and dark in between |
+| `crawls` | integer | `1` | Places on each storey where the floor climbs until it nearly meets the ceiling, at a small door |
+| `wallFrequency` | 0–1 | `0.2` | Chance that one side of a hole is walled off rather than railed |
+| `gapFrequency` | 0–1 | `0.15` | Chance that a stretch of pit edge has no railing at all |
+| `darkCorners` | integer | `2` | Pockets on each storey where no light works. Never beside a drop or a flight of stairs |
+| `darkSize` | [min, max] | `[6, 12]` | Size of those pockets, in cells |
+| `furniture` | 0–1 | `0.3` | Chance that a cell with a free wall is furnished |
+| `woodColor` | CSS color | `#957246` | Banisters, caps and furniture |
+
+`wallHeight`, textures, doors, half-height walls, pictures, fog and lights work as
+usual. `widerRooms`, `openPlan`, `chambers` and `carvings` are ignored, floors
+don't reflect, and lights go on the ceiling: `flush-mount`, `fluorescent`,
+`ceiling-pendant` or `none`. Any other `lightStyle` gives flush mounts.
+
 ### Surface materials
 
 `wallTexture`, `floorTexture` and `ceilingTexture` accept a `surface` spec: a
@@ -170,7 +210,7 @@ material drawn on the GPU at load, with matching bumps and roughness.
 
 | Field | Description |
 |---|---|
-| `material` | `wallpaper`, `damask`, `carpet`, `ceiling-tile`, `planks`, `brick`, `flagstone`, `plaster`, `tile`, `concrete`, `slate` |
+| `material` | `wallpaper`, `damask`, `carpet`, `ceiling-tile`, `planks`, `brick`, `flagstone`, `plaster`, `tile`, `concrete`, `slate`, `popcorn` |
 | `colors` | Base, secondary (ink, second board, bare substrate), stain (mortar for brick and flagstone) |
 | `tileSize` | Metres per repeat. On walls, use the wall height so grime settles at the skirting |
 | `cells` | Motifs, boards or tiles per repeat |
@@ -190,6 +230,7 @@ with `floorRoughness` below `0.75` also picks up reflections. The older `noise`,
 | `3` | `/level/3/plaster` | Peeling plaster lit by dropped lanterns |
 | `4` | `/level/4/pt` | A hallway — wall sconces over polished checkerboard |
 | `5` | `/level/5/staufs-house` | Stauf's House — green damask, floorboards, pendant lamps, pictures |
+| `6` | `/level/6/house` | A house somebody kept adding floors to — carpeted stairs, honey oak banisters, popcorn ceilings, and pits with more house at the bottom |
 
 ## Architecture
 
@@ -212,6 +253,8 @@ The maze and its light. Everything static is built once:
 - `mazeLayout.ts` resolves the grid into unique wall segments and doors
 - `mazeGeometry.ts` / `fixtures.ts` merge walls, trim, doors and lamps into
   blocks of 5×5 cells, so a view takes tens of draw calls rather than thousands
+- `stackGenerator.ts`, `stackLayout.ts`, `stackGeometry.ts` and `furniture.ts` do
+  the same job for levels with several storeys, sharing the bake and materials
 - `surfaceTextures.ts` draws the wall, floor and ceiling materials on the GPU
 - `lightmapBaker.ts` ray-traces area-light shadows and two bounces of indirect
   light against the wall grid, a few passes per frame, into a lightmap. Lamps
@@ -225,6 +268,7 @@ Player movement system featuring:
 - Mouse look with pointer lock
 - Wall collision detection
 - Door interaction via raycasting
+- Stairs, ramps and falling on levels with several storeys (`src/utils/fall.ts`)
 - VR locomotion: in a session the camera belongs to the headset, so the player
   is moved by transforming the `XROrigin` rig instead. Turning rotates the rig
   about the head so the world spins around the player, and the same wall

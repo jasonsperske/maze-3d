@@ -3,6 +3,7 @@ import { type LevelConfig } from "../types/LevelConfig";
 import { type Pillar } from "../utils/openPlan";
 import { type CeilingMap } from "../utils/chambers";
 import { makeSeededRandom } from "../utils/seededRandom";
+import { type StackRuntime } from "./stackLayout";
 
 export type Axis = "x" | "z";
 
@@ -21,6 +22,12 @@ export interface DoorPlacement {
   /** World-space centre of the doorway, matching listMazeDoors positions. */
   position: { x: number; y: number; z: number };
   axis: Axis;
+  /** Set where walls aren't square to the world: which way the door faces. */
+  normal?: { x: number; z: number };
+  /** Only a door from the side its normal is on. */
+  oneSided?: boolean;
+  /** How far either side of its middle counts as being at the door. */
+  reach?: number;
 }
 
 export interface MazeLayout {
@@ -38,6 +45,8 @@ export interface MazeLayout {
   ceilingAt(x: number, z: number): number;
   /** Segment standing on a grid edge, or undefined if the edge is open. */
   segmentAt(axis: Axis, line: number, along: number): WallSegment | undefined;
+  /** Set on multi-storey levels, where `segments` and the heights above don't apply. */
+  stack?: StackRuntime;
 }
 
 type Direction = "north" | "south" | "east" | "west";
@@ -149,6 +158,7 @@ export function raycastMaze(
   dx: number, dy: number, dz: number,
   maxDistance: number
 ): number {
+  if (layout.stack) return layout.stack.raycast(ox, oy, oz, dx, dy, dz, maxDistance);
   const { cellSize: cs, wallHeight: h, nx, nz } = layout;
   let cx = Math.floor(ox / cs);
   let cz = Math.floor(oz / cs);
