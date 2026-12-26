@@ -16,10 +16,14 @@ import { type DoorCollisionContext } from "../handlers/types";
 import { type LevelConfig } from "../types/LevelConfig";
 import { PostEffects } from "../shaders/PostEffects";
 import { type ParsedMap, directionToRotationY } from "../utils/asciiMapParser";
-import { placeLights } from "../utils/lightPlacement";
-import { carveChambers } from "../utils/chambers";
+import { placeLights, type LightFixture } from "../utils/lightPlacement";
+import { carveChambers, thinColumns } from "../utils/chambers";
 import { generateStack } from "../utils/stackGenerator";
 import { buildStackLayout, listStackDoors, printStorey, stackEntrance, stackFixtures } from "../render/stackLayout";
+import { openArches } from "../utils/arches";
+import { makePools } from "../utils/pools";
+import { makeSlides } from "../utils/slides";
+import { carveRelief, darkness, guaranteeDoors } from "../utils/relief";
 import { applyOpenPlan, type Pillar } from "../utils/openPlan";
 
 interface MazeGameProps {
@@ -48,6 +52,8 @@ function seedFromString(s: string): number {
 // control, which is exactly what WebXR takes away.
 const DESKTOP_ONLY = ["immersive-vr", "immersive-ar", "inline"] as const;
 
+const MAZE_SIZE: [number, number] = [25, 25];
+
 export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: MazeGameProps) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   // Camera rotation lives in a ref, not state: the controller reports it on
@@ -71,7 +77,7 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
   // Adding a light recompiles every material, so once it's in the scene it stays
   const flashlightUsed = useRef(false);
   if (flashlightIntensity > 0) flashlightUsed.current = true;
-  const hasDarkCorners = config.layers !== undefined && config.layers.darkCorners !== 0;
+  const hasDarkCorners = config.layers ? config.layers.darkCorners !== 0 : Boolean(config.darkness || config.tunnels);
 
   const [vrSupported, setVrSupported] = useState(false);
 
@@ -190,7 +196,7 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
         initialRotation: new Euler(0, entrance.yaw, 0, "YXZ"),
       };
     }
-    const generator = new MazeGenerator(25, 25, seedValue);
+    const generator = new MazeGenerator(...(config.size ?? MAZE_SIZE), seedValue);
     generator.generate();
     const start = generator.getStartPosition();
     return {
@@ -205,11 +211,14 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
     [seed, mapData, config]
   );
 
-  const { maze, pillars, ceilings } = useMemo(() => {
-    if (mapData) return { maze: mapData.grid, pillars: [] as Pillar[], ceilings: undefined };
+  const { maze, pillars, chambers, relief, arches, start } = useMemo(() => {
+    if (mapData) return { maze: mapData.grid, pillars: [] as Pillar[] };
 
-    const generator = new MazeGenerator(25, 25, seed);
+    const generator = new MazeGenerator(...(config.size ?? MAZE_SIZE), seed);
     const grid = generator.generate();
+    // Before anything is opened up, or it would come out somewhere else
+    const start = generator.getStartPosition();
+    const home = { x: Math.floor(start.x / cellSize), z: Math.floor(start.z / cellSize) };
 
     if (config.widerRooms) {
       const random = makeSeededRandom(seed ^ 0xdead);
@@ -231,13 +240,19 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
       });
     }
 
-    const ceilings = config.chambers && carveChambers(grid, seed ^ 0xca11, config.chambers);
-    const pillars = config.openPlan
+    const chambers = config.chambers && carveChambers(grid, seed ^ 0xca11, config.chambers, config.tiers && home);
+    let pillars = config.openPlan
       ? applyOpenPlan(grid, seed ^ 0xb00c, config.openPlan, cellSize)
       : [];
+    if (chambers) pillars = thinColumns(pillars, chambers.rooms, cellSize, seed ^ 0xc01);
+    const relief = config.tiers || config.tunnels
+      ? carveRelief(grid, seed ^ 0x71e5, config, wallHeight, chambers, home)
+      : undefined;
+    const arches = config.arches ? openArches(grid, seed ^ 0xa5c4, config.arches, relief) : undefined;
+    if (relief) guaranteeDoors(grid, relief, seed ^ 0xd00d, arches);
 
-    return { maze: grid, pillars, ceilings };
-  }, [seed, mapData, config.widerRooms, config.widerRoomFrequency, config.openPlan, config.chambers]);
+    return { maze: grid, pillars, chambers, relief, arches, start };
+  }, [seed, mapData, config, wallHeight]);
 
   const [playerPosition, setPlayerPosition] = useState(initialPosition);
 
@@ -313,9 +328,9 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
         : listMazeDoors(
             maze, seed, cellSize, wallHeight,
             config.doorFrequency, config.halfHeightPartitions, config.halfHeightFrequency,
-            mapData?.doors
+            mapData?.doors, relief?.doors
           ),
-    [stack, maze, seed, cellSize, wallHeight, config.doorFrequency, config.halfHeightPartitions, config.halfHeightFrequency, mapData]
+    [stack, maze, seed, cellSize, wallHeight, config.doorFrequency, config.halfHeightPartitions, config.halfHeightFrequency, mapData, relief]
   );
 
   const doorIdMap = useMemo(
@@ -347,6 +362,11 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
     }
   }, []);
 
+  const dark = useMemo(
+    () => darkness(seed ^ 0xda4c, config.darkness ?? 0, maze.length, maze[0].length),
+    [seed, config.darkness, maze]
+  );
+
   // One placement drives the drawn fixtures, the light bake and the proximity
   // tracking behind the post effects.
   const lightFixtures = useMemo(
@@ -362,19 +382,33 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
         config.lightGrid,
         config.flickerFrequency,
         config.deadLightFrequency
-      ).filter((f) => !ceilings?.has(`${f.cell.x},${f.cell.z}`)),
+      ).filter((f) => !chambers?.unlit.has(`${f.cell.x},${f.cell.z}`))
+        .map((f): LightFixture => {
+          const { x, z } = f.cell;
+          const state = dark(x, z) ? "dead" : f.state;
+          if (!relief) return { ...f, state };
+          // They were hung from an ordinary ceiling over an ordinary floor
+          const k = x * maze[0].length + z;
+          const hung = f.kind !== "wall-sconce" && f.kind !== "floor-lamp" && f.kind !== "corner-spot";
+          const y = f.position.y + (hung ? relief.ceilings[k] - wallHeight : relief.floors[k]);
+          return { ...f, state, position: { ...f.position, y } };
+        })
+        .filter((f) => !relief?.tunnels[f.cell.x * maze[0].length + f.cell.z]),
     [
       stack, maze, cellSize, wallHeight, seed, config.lightStyle, config.lightSpacing, config.lightGrid,
-      config.flickerFrequency, config.deadLightFrequency, mapData, ceilings,
+      config.flickerFrequency, config.deadLightFrequency, mapData, chambers, relief, dark,
     ]
   );
 
   const layout = useMemo(
-    () =>
-      stack
-        ? buildStackLayout(stack, config.layers?.woodColor)
-        : buildMazeLayout(maze, cellSize, wallHeight, seed, config, pillars, mapData?.doors, ceilings),
-    [stack, maze, cellSize, wallHeight, seed, config, pillars, mapData, ceilings]
+    () => {
+      if (stack) return buildStackLayout(stack, config.layers?.woodColor);
+      const layout = buildMazeLayout(maze, cellSize, wallHeight, seed, config, pillars, mapData?.doors, chambers?.ceilings, arches, relief);
+      if (config.pools && start) layout.water = makePools(layout, seed ^ 0x9001, config.pools, chambers?.rooms ?? [], start, dark);
+      if (config.slides && chambers) layout.slides = makeSlides(layout, seed ^ 0x51de, config.slides, chambers.rooms);
+      return layout;
+    },
+    [stack, maze, cellSize, wallHeight, seed, config, pillars, mapData, chambers, relief, arches, start, dark]
   );
 
   const flashlight = useMemo(
@@ -595,6 +629,7 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
               pillars={pillars}
               doors={layout.doors}
               stack={layout.stack}
+              layout={layout}
               position={playerPosition}
               initialRotation={initialRotation}
               onPositionChange={handlePositionChange}

@@ -1,10 +1,12 @@
 import * as THREE from "three";
 import { type LightFixture } from "../utils/lightPlacement";
 import { ATLAS_GLSL, TRACE_GLSL, type LightmapAtlas } from "./lightmapAtlas";
-import { emitterPosition, fixtureColor, flickerChannel, panelSize } from "./fixtures";
+import { emitterPosition, fixtureColor, flickerChannel, panelOf } from "./fixtures";
 import { stackVector } from "./lightmapBaker";
 import { STACK_DEFINES, planLookup } from "./stackLayout";
+import { LAMPS, WATER_DROP } from "../utils/pools";
 import { type MazeLayout } from "./mazeLayout";
+import { CAUSTIC_GLSL, WATER_GLSL } from "./water";
 
 /** Uniforms shared by every material in the maze (and the dust). */
 export interface WorldUniforms {
@@ -20,6 +22,7 @@ export function makeWorldUniforms(
   atlas: LightmapAtlas,
   light: THREE.WebGLRenderTarget,
   walls: THREE.Texture,
+  cells: THREE.Texture | null,
   fixtures: LightFixture[],
   options: { haze: number }
 ): WorldUniforms {
@@ -34,6 +37,7 @@ export function makeWorldUniforms(
     uAtlas: { value: new THREE.Vector4(atlas.density, atlas.stripWidth, atlas.stripRows, atlas.stripTop) },
     uAtlasSize: { value: new THREE.Vector2(atlas.width, atlas.height) },
     uWalls: { value: walls },
+    uCells: { value: cells },
     uPillarHalf: { value: (layout.pillars[0]?.size ?? 0) / 2 },
     uMacro: { value: makeMacroNoise() },
     uStack: { value: stackVector(layout, atlas) },
@@ -82,13 +86,14 @@ function makeMacroNoise(): THREE.DataTexture {
 
 /** One texel pair per cell describing its glowing fixture, for floor reflections. */
 export function makeFixtureTexture(layout: MazeLayout, fixtures: LightFixture[]): THREE.DataTexture {
-  const { nx, nz, cellSize, wallHeight } = layout;
+  const { nx, nz, cellSize } = layout;
   const data = new Float32Array(nx * nz * 2 * 4);
   for (const f of fixtures) {
     if (f.state === "dead" || f.kind === "floor-lamp") continue;
-    const p = emitterPosition(f, wallHeight);
-    const [sx, sz] = f.kind === "fluorescent" ? panelSize(cellSize) : [0.18, 0.18];
-    const strength = f.kind === "fluorescent" ? 4.5 : 9;
+    const p = emitterPosition(f, layout.ceilingAt(f.cell.x, f.cell.z));
+    const panel = panelOf(f, cellSize);
+    const [sx, sz] = panel ?? [0.18, 0.18];
+    const strength = panel ? 4.5 : 9;
     data.set([p.x, p.y, p.z, strength], (f.cell.z * nx + f.cell.x) * 4);
     data.set([sx / 2, sz / 2, flickerChannel(f), 0], ((nz + f.cell.z) * nx + f.cell.x) * 4);
   }
@@ -119,8 +124,15 @@ const FRAGMENT_PARS = /* glsl */ `
   #ifdef MAZE_PROPS
     varying vec4 vPbr;
   #endif
+  #ifdef MAZE_FLOW
+    varying vec2 vFlow;
+  #endif
   ${ATLAS_GLSL}
   ${LIGHT_GLSL}
+
+  #ifdef HAS_WATER
+    ${CAUSTIC_GLSL}
+  #endif
 
   float ditherNoise(vec2 p) {
     return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
@@ -173,6 +185,9 @@ const FRAGMENT_PARS = /* glsl */ `
       return c;
     }
   #endif
+  #ifdef MAZE_WATER
+    ${WATER_GLSL}
+  #endif
 `;
 
 // Surface detail is packed with the normal: rgb = normal, a = roughness.
@@ -188,6 +203,9 @@ const ROUGHNESS = /* glsl */ `
 
 const METALNESS = /* glsl */ `
   float metalnessFactor = metalness;
+  #ifdef MAZE_WATER
+    totalEmissiveRadiance = waterGlow * uFade;
+  #endif
   #ifdef MAZE_PROPS
     metalnessFactor = vPbr.y;
     totalEmissiveRadiance = vColor.rgb * (vPbr.z * uFade * (vPbr.w < 0.5 ? 1.0 : (vPbr.w < 1.5 ? uFlick.x : uFlick.y)));
@@ -207,6 +225,22 @@ const MACRO = /* glsl */ `
     float broad = texture2D(uMacro, macroUv * 0.31 + 0.4).g;
     diffuseColor.rgb *= 0.72 + 0.34 * macro.r + 0.24 * broad;
   #endif
+  #ifdef MAZE_FLOW
+    // Water running down a slide: streaks at two speeds, breaking up where they meet
+    vec4 streakA = texture2D(uMacro, vec2(vFlow.x * 0.55, vFlow.y * 0.05 - uTime * 0.31));
+    vec4 streakB = texture2D(uMacro, vec2(vFlow.x * 0.9 + 0.4, vFlow.y * 0.11 - uTime * 0.52));
+    float foam = smoothstep(0.42, 0.72, 0.5 * (streakA.r + streakB.g)) * smoothstep(0.52, 0.3, abs(vFlow.x));
+    diffuseColor.rgb *= 0.75 + 0.9 * foam;
+  #endif
+  #ifdef MAZE_WATER
+    vec3 waterFacing = waterNormal(vWorldPos);
+    vec3 waterGlow = vec3(0.0);
+    {
+      vec3 toWater = vWorldPos - cameraPosition;
+      float eye = length(toWater);
+      diffuseColor.rgb = basinColor(vWorldPos, refract(toWater / eye, waterFacing, 1.0 / 1.33), eye, waterGlow);
+    }
+  #endif
 `;
 
 const BAKED = /* glsl */ `
@@ -225,23 +259,48 @@ const BAKED = /* glsl */ `
     // Replaces scene ambient rather than adding to it: that light is only there
     // for things the bake doesn't cover, like the VR controllers.
     irradiance = baked * mix(1.0, min(bump / flat_, 1.8), focus * 0.9);
+    #ifdef HAS_WATER
+      #ifdef MAZE_MACRO
+        irradiance *= shimmer(vWorldPos, normalize((vec4(nonPerturbedNormal, 0.0) * viewMatrix).xyz));
+      #endif
+    #endif
     vec3 beam = baked * (focus * bump / flat_);
     reflectedLight.directSpecular += beam * BRDF_GGX(dir, geometryViewDir, normal, material);
 
     #ifdef MAZE_REFLECT
       vec3 viewDir = normalize(vWorldPos - cameraPosition);
       vec3 bumped = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
-      vec3 mirror = reflect(viewDir, normalize(mix(vec3(0.0, 1.0, 0.0), bumped, 0.35)));
+      #ifdef MAZE_WATER
+        vec3 mirror = reflect(viewDir, bumped);
+      #else
+        vec3 mirror = reflect(viewDir, normalize(mix(vec3(0.0, 1.0, 0.0), bumped, 0.35)));
+      #endif
       mirror.y = max(mirror.y, 0.01);
       float gloss = 1.0 - material.roughness;
       float fresnel = 0.04 + 0.96 * pow(1.0 - clamp(-viewDir.y, 0.0, 1.0), 5.0);
       float k = fresnel * gloss * gloss;
+      #ifdef MAZE_WATER
+        // From level with the deck, or the floor of the next cell gets in the way
+        const float lift = ${(WATER_DROP + 0.01).toFixed(3)};
+      #else
+        const float lift = 0.01;
+      #endif
       if (k > 0.004) {
         reflectedLight.indirectSpecular +=
-          traceReflection(vWorldPos + vec3(0.0, 0.01, 0.0), normalize(mirror), material.roughness * material.roughness) * k;
+          traceReflection(vWorldPos + vec3(0.0, lift, 0.0), normalize(mirror), material.roughness * material.roughness) * k;
       }
     #endif
   }
+`;
+
+const NORMAL = /* glsl */ `
+  #include <normal_fragment_maps>
+  #ifdef MAZE_FLOW
+    normal = normalize(normal + 0.7 * vec3(streakA.r - 0.5, streakB.g - 0.5, streakA.b - 0.5));
+  #endif
+  #ifdef MAZE_WATER
+    normal = normalize((viewMatrix * vec4(waterFacing, 0.0)).xyz);
+  #endif
 `;
 
 // Runs before tone mapping. The air between camera and surface picks up the
@@ -276,13 +335,17 @@ const FOG = /* glsl */ `
 `;
 
 export interface MazeMaterialOptions {
-  kind: "surface" | "props" | "picture";
+  kind: "surface" | "props" | "picture" | "water" | "flow";
   color?: THREE.Color;
   map?: THREE.Texture | null;
   detail?: THREE.Texture | null;
   roughness?: number;
   normalScale?: number;
   uniforms: WorldUniforms;
+  /** The level has pools in it. */
+  water?: boolean;
+  /** Floors at different heights, or tunnels. */
+  relief?: boolean;
   /** Multi-storey level. */
   storeys?: boolean;
   reflection?: {
@@ -312,8 +375,12 @@ export function makeMazeMaterial(o: MazeMaterialOptions): THREE.MeshStandardMate
   material.normalScale.setScalar(o.normalScale ?? 1);
 
   const defines: Record<string, string> = { STANDARD: "" };
-  if (o.kind === "props") defines.MAZE_PROPS = "";
+  if (o.kind === "props" || o.kind === "flow") defines.MAZE_PROPS = "";
+  if (o.kind === "flow") defines.MAZE_FLOW = "";
   if (o.kind === "surface") defines.MAZE_MACRO = "";
+  if (o.kind === "water") defines.MAZE_WATER = "";
+  if (o.water) Object.assign(defines, { HAS_WATER: "", LAMPS });
+  if (o.relief) defines.HAS_RELIEF = "";
   if (o.storeys) Object.assign(defines, STACK_DEFINES);
   const uniforms: Record<string, THREE.IUniform> = { ...o.uniforms };
   if (o.reflection) {
@@ -344,6 +411,9 @@ export function makeMazeMaterial(o: MazeMaterialOptions): THREE.MeshStandardMate
         #ifdef MAZE_PROPS
           attribute vec4 pbr;
           varying vec4 vPbr;
+        #endif
+        #ifdef MAZE_FLOW
+          varying vec2 vFlow;
         #endif`
       )
       .replace(
@@ -353,6 +423,9 @@ export function makeMazeMaterial(o: MazeMaterialOptions): THREE.MeshStandardMate
         vWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;
         #ifdef MAZE_PROPS
           vPbr = pbr;
+        #endif
+        #ifdef MAZE_FLOW
+          vFlow = uv;
         #endif`
       );
     shader.fragmentShader = shader.fragmentShader
@@ -360,6 +433,7 @@ export function makeMazeMaterial(o: MazeMaterialOptions): THREE.MeshStandardMate
       .replace("#include <color_fragment>", MACRO)
       .replace("#include <roughnessmap_fragment>", ROUGHNESS)
       .replace("#include <metalnessmap_fragment>", METALNESS)
+      .replace("#include <normal_fragment_maps>", NORMAL)
       .replace("#include <lights_fragment_maps>", BAKED)
       .replace("#include <opaque_fragment>", FOG)
       .replace("#include <fog_fragment>", "");

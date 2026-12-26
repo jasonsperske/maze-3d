@@ -1,3 +1,5 @@
+import { ARCH } from "../utils/arches";
+import { TUNNEL } from "../utils/tunnels";
 import { type MazeLayout } from "./mazeLayout";
 
 /**
@@ -16,6 +18,9 @@ import { type MazeLayout } from "./mazeLayout";
  *   | ...      | ...      |  x-lines first, then z-lines
  *   +----------+----------+
  *
+ * The walls of a tunnel aren't on grid lines, but a cell with one in it has no
+ * other walls showing. They borrow the strips just inside its west and east sides.
+ *
  * Multi-storey levels repeat that page once per storey, `columns` to a row, and
  * add a strip per row of cells for the walls that cut across them diagonally.
  */
@@ -31,6 +36,9 @@ export interface LightmapAtlas {
   columns: number;
 }
 
+/** Metres of wall that get as many rows as they would columns. */
+const TALLEST = 14;
+
 /** Strips on a page. */
 const stripCount = ({ nx, nz, stack }: MazeLayout) => nx + nz + 2 + (stack ? nz : 0);
 
@@ -39,7 +47,9 @@ export function makeAtlas(layout: MazeLayout, density: number, maxSize: number):
   const pages = layout.stack?.storeys ?? 1;
   for (let d = density; ; d--) {
     const stripWidth = Math.max(nx, nz) * cellSize * d;
-    const stripRows = Math.max(4, Math.round(maxHeight * d));
+    // Where there are caverns walls get taller than their light has any detail for
+    const tallest = layout.relief ? Math.min(maxHeight, TALLEST) : maxHeight;
+    const stripRows = Math.max(4, Math.round(tallest * d));
     const stripTop = nz * cellSize * d;
     const pageWidth = stripWidth * 2;
     const pageHeight = stripTop + stripCount(layout) * stripRows;
@@ -110,6 +120,31 @@ export const ATLAS_GLSL = /* glsl */ `
     vec2 pageSize(vec4 atlas) { return vec2(atlas.y * 2.0, atlas.w + (uGrid.x + uGrid.y * 2.0 + 2.0) * atlas.z); }
   #endif
 
+  #ifdef HAS_RELIEF
+    // Per cell: height of the floor, relative to the tallest ceiling, and tunnel
+    // code. See tunnels.ts, which has the CPU's version of these.
+    uniform highp sampler2D uCells;
+    vec2 cellInfo(ivec2 c) { return texelFetch(uCells, clamp(c, ivec2(0), ivec2(uGrid.xy) - 1), 0).rg; }
+    vec2 bendCorner(int code) { return vec2(float((code - 3) & 1), float((code - 3) >> 1)); }
+
+    // How far through the tunnel (0-1) and how far off its middle a point is
+    vec2 tunnelCoords(int code, vec2 q) {
+      float cs = uGrid.z;
+      if (code == 1) return vec2(q.y / cs, q.x - cs * 0.5);
+      if (code == 2) return vec2(q.x / cs, q.y - cs * 0.5);
+      vec2 d = abs(q - bendCorner(code) * cs);
+      return vec2(atan(d.y, d.x) / 1.57079633, length(d) - cs * 0.5);
+    }
+    vec2 tunnelPoint(int code, float u, float s, out vec2 across) {
+      float cs = uGrid.z;
+      if (code == 1) { across = vec2(1.0, 0.0); return vec2(cs * 0.5 + s, u * cs); }
+      if (code == 2) { across = vec2(0.0, 1.0); return vec2(u * cs, cs * 0.5 + s); }
+      vec2 k = bendCorner(code);
+      across = (1.0 - 2.0 * k) * vec2(cos(u * 1.57079633), sin(u * 1.57079633));
+      return k * cs + across * (cs * 0.5 + s);
+    }
+  #endif
+
   // atlas = (density, stripWidth, stripRows, stripTop)
   vec2 lmAddressIn(vec3 p, vec3 n, vec4 atlas, vec2 size) {
     vec2 px;
@@ -125,6 +160,19 @@ export const ATLAS_GLSL = /* glsl */ `
       float line = alongZ ? floor(p.x / uGrid.z + 0.5) : uGrid.x + 1.0 + floor(p.z / uGrid.z + 0.5);
       #ifdef HAS_STOREYS
         if (abs(abs(n.x) - abs(n.z)) < 0.3) line = uGrid.x + uGrid.y + 2.0 + clamp(floor((p.z - n.z * 0.07) / uGrid.z), 0.0, uGrid.y - 1.0);
+      #endif
+      #ifdef HAS_RELIEF
+        vec2 at = p.xz + n.xz * 0.03;
+        ivec2 c = ivec2(floor(at / uGrid.z));
+        int code = int(cellInfo(c).g + 0.5);
+        if (code > 0) {
+          vec2 q = tunnelCoords(code, at - vec2(c) * uGrid.z);
+          float margin = 0.5 / atlas.x;
+          return vec2(
+            float(c.y) * uGrid.z * atlas.x + clamp(q.x * uGrid.z, margin, uGrid.z - margin) * atlas.x + (q.y < 0.0 ? atlas.y : 0.0),
+            atlas.w + (float(c.x) + (q.y < 0.0 ? 0.0 : 1.0)) * atlas.z + 0.5 + clamp(p.y / uGrid.w, 0.0, 1.0) * (atlas.z - 1.0)
+          ) / size;
+        }
       #endif
       px.x = (alongZ ? p.z : p.x) * atlas.x + ((alongZ ? n.x : n.z) > 0.0 ? atlas.y : 0.0);
       px.y = atlas.w + line * atlas.z + 0.5 + clamp(p.y / uGrid.w, 0.0, 1.0) * (atlas.z - 1.0);
@@ -142,7 +190,8 @@ export const ATLAS_GLSL = /* glsl */ `
 /**
  * Grid ray tracer. uWalls holds one texel per cell: r/g are the relative
  * heights of the walls on the cell's west and north edges, b is a bitmask of
- * which corners carry a pillar, a is the relative height of its ceiling.
+ * which corners carry a pillar, a is the relative height of its ceiling. A wall
+ * over 1.5 is full height with an archway in it, and over 2.5 the mouth of a tunnel.
  */
 export const TRACE_GLSL = /* glsl */ `
   uniform highp sampler2D uWalls;
@@ -281,6 +330,41 @@ export const TRACE_GLSL = /* glsl */ `
   }
   #else
 
+  // y is measured from the higher of the floors on either side
+  bool blocks(float wall, float along, float y) {
+    if (wall < 1.5) return wall > 0.0 && y <= wall;
+    vec2 p = vec2((fract(along) - 0.5) * uGrid.z, max(y * uGrid.w - ${ARCH.spring.toFixed(3)}, 0.0));
+    if (wall > 2.5) return abs(p.x) > ${TUNNEL.half.toFixed(3)};
+    return dot(p, p) > ${(ARCH.radius ** 2).toFixed(4)};
+  }
+
+  #ifdef HAS_RELIEF
+    // First wall of a tunnel met between tMin and tMax, or -1. o is within the cell.
+    float hitTunnel(int code, vec2 o, vec2 d, float tMin, float tMax, out vec3 n) {
+      const float W = ${TUNNEL.half.toFixed(3)};
+      float cs = uGrid.z;
+      if (code < 3) {
+        float s = (code == 1 ? o.x : o.y) - cs * 0.5;
+        float ds = code == 1 ? d.x : d.y;
+        float t = max((sign(ds) * W - s) / ds, tMin);
+        n = code == 1 ? vec3(-sign(ds), 0.0, 0.0) : vec3(0.0, 0.0, -sign(ds));
+        return t < tMax ? t : -1.0;
+      }
+      vec2 q = o - bendCorner(code) * cs;
+      float a = dot(d, d), b = dot(q, d), r2 = dot(q, q);
+      float inner = cs * 0.5 - W, outer = cs * 0.5 + W;
+      float disc = b * b - a * (r2 - inner * inner);
+      if (disc > 0.0 && b < 0.0) {
+        float t = max((-b - sqrt(disc)) / a, tMin);
+        if (t < tMax) { vec2 m = normalize(q + d * t); n = vec3(m.x, 0.0, m.y); return t; }
+      }
+      disc = b * b - a * (r2 - outer * outer);
+      float t = max((-b + sqrt(max(disc, 0.0))) / a, tMin);
+      if (t < tMax) { vec2 m = -normalize(q + d * t); n = vec3(m.x, 0.0, m.y); return t; }
+      return -1.0;
+    }
+  #endif
+
   // Distance to the first surface, or -1 if nothing is hit before tmax.
   float traceMaze(vec3 ro, vec3 rd, float tmax, int maxSteps, out vec3 n) {
     float cs = uGrid.z;
@@ -296,6 +380,10 @@ export const TRACE_GLSL = /* glsl */ `
     float ty = rd.y > 1e-5 ? (h - ro.y) / rd.y : (rd.y < -1e-5 ? -ro.y / rd.y : 1e9);
     float end = min(ty, tmax);
     ivec2 grid = ivec2(uGrid.xy);
+    float sill = 0.0;
+    #ifdef HAS_RELIEF
+      float entered = 0.0;
+    #endif
 
     for (int i = 0; i < maxSteps; i++) {
       if (c.x < 0 || c.y < 0 || c.x >= grid.x || c.y >= grid.y) return -1.0;
@@ -306,6 +394,19 @@ export const TRACE_GLSL = /* glsl */ `
           ty = (texelFetch(uWalls, c, 0).a * h - ro.y) / rd.y;
           end = min(ty, tmax);
         }
+      #endif
+      #ifdef HAS_RELIEF
+        vec2 info = cellInfo(c);
+        if (rd.y < -1e-5) {
+          ty = max(0.0, (info.r * h - ro.y) / rd.y);
+          end = min(ty, tmax);
+        }
+        if (info.g > 0.5) {
+          float hit = hitTunnel(int(info.g + 0.5), ro.xz - vec2(c) * cs, rd.xz, entered, min(t, end), n);
+          if (hit >= 0.0) return hit;
+        }
+        entered = t;
+        sill = max(info.r, cellInfo(c + (crossX ? ivec2(stp.x, 0) : ivec2(0, stp.y))).r);
       #endif
 
       #ifdef HAS_PILLARS
@@ -326,18 +427,25 @@ export const TRACE_GLSL = /* glsl */ `
       float y = (ro.y + rd.y * t) / h;
       if (crossX) {
         float wall = texelFetch(uWalls, ivec2(stp.x > 0 ? c.x + 1 : c.x, c.y), 0).r;
-        if (wall > 0.0 && y <= wall) { n = vec3(-float(stp.x), 0.0, 0.0); return t; }
+        if (blocks(wall, (ro.z + rd.z * t) / cs, y - sill)) { n = vec3(-float(stp.x), 0.0, 0.0); return t; }
         c.x += stp.x;
         t2.x += inv.x;
       } else {
         float wall = texelFetch(uWalls, ivec2(c.x, stp.y > 0 ? c.y + 1 : c.y), 0).g;
-        if (wall > 0.0 && y <= wall) { n = vec3(0.0, 0.0, -float(stp.y)); return t; }
+        if (blocks(wall, (ro.x + rd.x * t) / cs, y - sill)) { n = vec3(0.0, 0.0, -float(stp.y)); return t; }
         c.y += stp.y;
         t2.y += inv.y;
       }
       #ifdef HAS_CHAMBERS
         // The drop where a tall room meets a low corridor
         if (c.x >= 0 && c.y >= 0 && c.x < grid.x && c.y < grid.y && y > texelFetch(uWalls, c, 0).a + 1e-4) {
+          n = crossX ? vec3(-float(stp.x), 0.0, 0.0) : vec3(0.0, 0.0, -float(stp.y));
+          return t;
+        }
+      #endif
+      #ifdef HAS_RELIEF
+        // The face of a ledge, met from below
+        if (y < cellInfo(c).r - 1e-4) {
           n = crossX ? vec3(-float(stp.x), 0.0, 0.0) : vec3(0.0, 0.0, -float(stp.y));
           return t;
         }

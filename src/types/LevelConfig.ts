@@ -98,6 +98,7 @@ export type SurfaceMaterialName =
   | "tile"
   | "concrete"
   | "slate"
+  | "ceramic"
   | "popcorn";
 
 export type SurfaceTextureSpec = {
@@ -131,11 +132,14 @@ export type NormalMapSpec = NormalNoiseTextureSpec;
 //                    residential hallway, pools of light on the wall below.
 //                    Occasionally mixes in a flush ceiling drum variant, and
 //                    falls back to it in cells with no wall to mount on.
+//   skylight:        square panels of cold daylight, though it is never clear
+//                    from where
 //   flush-mount:     frosted glass domes tight against the ceiling — every
 //                    hallway in every subdivision
 export type LightStyle =
   | "ceiling-pendant"
   | "fluorescent"
+  | "skylight"
   | "explorer"
   | "wall-sconce"
   | "flush-mount"
@@ -159,6 +163,52 @@ export interface ChamberConfig {
   count: number;
   size: [number, number]; // side length range, in cells
   height: number;         // metres; must be at least wallHeight
+  lit?: boolean;          // hang lights in it like anywhere else, default false
+  // Walls and a ceiling that fold and bulge like a cave's, in the wall's own
+  // material, on the lowest tier, with a lit pool in it. Needs `tiers` or `tunnels`.
+  cavern?: boolean;
+}
+
+// Water let into the floor: tiled basins you can wade or float across, with steps
+// on one side or all of them, and stretches of corridor that are just flooded.
+// Every chamber gets a pool too. Works best with a tiled wallTexture, which also
+// lines the basins. Ignored on levels with several storeys.
+export interface PoolsConfig {
+  count?: number;           // basins outside the chambers, default 12
+  size?: [number, number];  // side length range of a basin, in cells, default [2, 5]
+  depth?: [number, number]; // metres, default [0.9, 1.3]; past 1.35 you float
+  deepFrequency?: number;   // 0-1 chance a basin goes a lot further down, default 0.25
+  deepDepth?: [number, number]; // how far down those go, in metres, default [4.5, 4.5]
+  lit?: number;             // 0-1 chance a basin has lamps under the water, default 0;
+                            // several times likelier where the ceiling lights are out
+  floods?: number;          // ankle-deep stretches with walls standing in them, default 6
+  color?: string;           // what the water does to white light, default "#74e0e0"
+}
+
+// Parts of the maze a storey or two further down than others, overlooked from
+// ledges with no railings. You can drop but never climb: wherever there's no way
+// on, there is a door. Unlike `layers` nothing passes over anything else.
+export interface TiersConfig {
+  count?: number;     // how many heights the floor comes in, default 1
+  drop?: number;      // metres from each to the next, default 4.5
+  coverage?: number;  // 0–1 how much of the maze is below the top one, default 0.6
+  overlooks?: number; // 0–1 how often a lower room has no ceiling beside a ledge, default 0.35
+}
+
+// Winding passages under two metres wide, low and never lit. Some come out
+// partway up the wall of somewhere lower.
+export interface TunnelsConfig {
+  count?: number;            // how many to try for, default 0
+  length?: [number, number]; // in cells, default [6, 14]
+  floodFrequency?: number;   // 0–1 chance of standing water, if there are pools, default 0.35
+}
+
+// Waterslides from openings high in the walls of halls, down into deep water.
+// Needs `tiers` and `pools`.
+export interface SlidesConfig {
+  count: number;     // how many to try for
+  colors?: string[]; // taken in turn, default yellow, red, blue
+  tubes?: number;    // 0–1 chance a long one is roofed over partway, default 0.5
 }
 
 // Several storeys stacked up, joined by stairs and ramps and pierced by pits.
@@ -246,10 +296,29 @@ export interface LevelConfig {
   openPlan?: OpenPlanConfig;
 
   // Multi-storey generation (see LayersConfig). Supersedes widerRooms, openPlan,
-  // chambers and carvings, and floors in these levels don't reflect.
+  // chambers, carvings, arches and pools, and floors in these levels don't reflect.
   layers?: LayersConfig;
 
-  // Tall rooms carved out after generation, most important first. Never lit.
+  // 0–1 chance that a wall left standing is opened into an archway.
+  arches?: number;
+
+  // Sunken pools and flooded corridors (see PoolsConfig).
+  pools?: PoolsConfig;
+
+  // Floors at different heights (see TiersConfig), and tunnels (see TunnelsConfig).
+  tiers?: TiersConfig;
+  tunnels?: TunnelsConfig;
+
+  // Waterslides (see SlidesConfig).
+  slides?: SlidesConfig;
+
+  // Cells each way, default [25, 25]. Ignored on levels with `layers`, which has its own.
+  size?: [number, number];
+
+  // 0–1 fraction of the maze where the ceiling lights are all dead, in patches.
+  darkness?: number;
+
+  // Tall rooms carved out after generation, most important first.
   chambers?: ChamberConfig[];
 
   // Shapes left standing proud of full-height walls, in the wall's own material:

@@ -1,7 +1,9 @@
 import * as THREE from "three";
+import { TUNNEL } from "../utils/tunnels";
 import { type MazeLayout } from "./mazeLayout";
 import { ATLAS_GLSL, TRACE_GLSL, makeAtlas, type LightmapAtlas } from "./lightmapAtlas";
 import { STACK_DEFINES, makeStackTextures, wrapLights } from "./stackLayout";
+import { LAMPS } from "../utils/pools";
 import { withTarget } from "./surfaceTextures";
 
 /** A static light, already reduced to what the baker needs. */
@@ -33,7 +35,7 @@ const RAYS_PER_PASS = 8;
 const MAX_LIGHTS_PER_CELL = 24;
 const DIRECT_DENSITY = 8;
 const INDIRECT_DENSITY = 4;
-/** Several storeys share one atlas, so each gets a little less of it. */
+/** Several storeys share one atlas, and so do tiers, so each gets a little less of it. */
 const STACK_DENSITY = 6;
 
 const VERTEX = /* glsl */ `
@@ -114,8 +116,21 @@ const DECODE_GLSL = /* glsl */ `
       bool ceiling = px.x >= uAtlas.y;
       vec2 xz = (px - vec2(ceiling ? uAtlas.y : 0.0, 0.0)) / uAtlas.x;
       if (xz.x > uGrid.x * cs) return false;
-      float top = texelFetch(uWalls, ivec2(min(floor(xz / cs), uGrid.xy - 1.0)), 0).a * uGrid.w;
-      p = vec3(xz.x, ceiling ? top - 0.01 : 0.01, xz.y);
+      ivec2 c = ivec2(min(floor(xz / cs), uGrid.xy - 1.0));
+      float top = texelFetch(uWalls, c, 0).a * uGrid.w;
+      float ground = 0.0;
+      #ifdef HAS_RELIEF
+        vec2 info = cellInfo(c);
+        ground = info.r * uGrid.w;
+        int code = int(info.g + 0.5);
+        if (code > 0) {
+          // Texels past the walls of a tunnel borrow from just inside them
+          vec2 q = tunnelCoords(code, xz - vec2(c) * cs), across;
+          const float W = ${(TUNNEL.half - 0.03).toFixed(3)};
+          if (abs(q.y) > W) xz = vec2(c) * cs + tunnelPoint(code, clamp(q.x, 0.01, 0.99), clamp(q.y, -W, W), across);
+        }
+      #endif
+      p = vec3(xz.x, ceiling ? top - 0.01 : ground + 0.01, xz.y);
       n = vec3(0.0, ceiling ? -1.0 : 1.0, 0.0);
       return true;
     }
@@ -128,6 +143,25 @@ const DECODE_GLSL = /* glsl */ `
     if (!xWall) line -= uGrid.x + 1.0;
     if (along > (xWall ? uGrid.y : uGrid.x) * cs) return false;
 
+    #ifdef HAS_RELIEF
+      float inward = side > 0.0 ? line : line - 1.0;
+      float beside = floor(along / cs);
+      ivec2 facing = xWall ? ivec2(int(inward), int(beside)) : ivec2(int(beside), int(inward));
+      if (inward < 0.0 || inward >= (xWall ? uGrid.x : uGrid.y)) return false;
+      vec2 info = cellInfo(facing);
+      // Nobody sees under the floor or over the ceiling, but the filter does
+      y = clamp(y, info.r * uGrid.w + 0.01, texelFetch(uWalls, facing, 0).a * uGrid.w - 0.01);
+      int code = int(info.g + 0.5);
+      if (code > 0) {
+        if (!xWall) return false;
+        vec2 across;
+        vec2 q = tunnelPoint(code, along / cs - beside, -side * ${(TUNNEL.half - 0.01).toFixed(3)}, across);
+        p = vec3(float(facing.x) * cs + q.x, y, float(facing.y) * cs + q.y);
+        n = side * vec3(across.x, 0.0, across.y);
+        return true;
+      }
+    #endif
+
     // Skip strips with no wall on them. Texels near a junction are kept: wall
     // end caps and pillars borrow them.
     float cell = floor(along / cs);
@@ -139,6 +173,9 @@ const DECODE_GLSL = /* glsl */ `
       // An open edge still has a face on it where the ceiling steps
       float behind = texelFetch(uWalls, max(edge - (xWall ? ivec2(1, 0) : ivec2(0, 1)), ivec2(0)), 0).a;
       bare = bare && abs(behind - w.a) < 1e-4;
+      #ifdef HAS_RELIEF
+        bare = bare && abs(cellInfo(edge).r - cellInfo(edge - (xWall ? ivec2(1, 0) : ivec2(0, 1))).r) < 1e-4;
+      #endif
     #endif
     if (bare) return false;
 
@@ -232,6 +269,12 @@ const GATHER_FRAGMENT = /* glsl */ `
   uniform vec3 uWallAlbedo;
   uniform vec3 uFloorAlbedo;
   uniform vec3 uCeilingAlbedo;
+  #ifdef HAS_WATER
+    uniform highp sampler2D uWater;
+    uniform float uSquare;
+    uniform vec3 uWaterAlbedo;
+    uniform vec3 uLampLight;
+  #endif
   uniform sampler2D uWallMap;
   uniform sampler2D uFloorMap;
   uniform sampler2D uCeilingMap;
@@ -289,6 +332,15 @@ const GATHER_FRAGMENT = /* glsl */ `
           : hn.y < -0.5
             ? uCeilingAlbedo * textureLod(uCeilingMap, vec2(0.5), 14.0).rgb
             : uWallAlbedo * textureLod(uWallMap, vec2(0.5), 14.0).rgb;
+        #ifdef HAS_WATER
+          if (hn.y > 0.5) {
+            vec2 water = texelFetch(uWater, ivec2(hp.xz / uSquare), 0).rg;
+            if (water.r > 0.0) {
+              albedo = uWaterAlbedo;
+              if (int(water.g + 0.5) >= LAMPS) e += uLampLight;
+            }
+          }
+        #endif
         e += (src0.rgb + prev0.rgb) * albedo;
         flick = vec2(src0.a + prev0.a, src1.a + prev1.a) * luma(albedo);
       }
@@ -335,6 +387,15 @@ const COMPOSE_FRAGMENT = /* glsl */ `
     vec4 here = texelFetch(uWalls, c, 0);
     float east = texelFetch(uWalls, c + ivec2(1, 0), 0).r;
     float south = texelFetch(uWalls, c + ivec2(0, 1), 0).g;
+    #ifdef HAS_RELIEF
+      // A ledge keeps light apart as well as a wall does, and tunnels see to themselves
+      vec2 info = cellInfo(c);
+      if (abs(cellInfo(c - ivec2(1, 0)).r - info.r) > 1e-4) here.r = 1.0;
+      if (abs(cellInfo(c - ivec2(0, 1)).r - info.r) > 1e-4) here.g = 1.0;
+      if (abs(cellInfo(c + ivec2(1, 0)).r - info.r) > 1e-4) east = 1.0;
+      if (abs(cellInfo(c + ivec2(0, 1)).r - info.r) > 1e-4) south = 1.0;
+      if (info.g > 0.5 && abs(n.y) < 0.5) here.rg = vec2(east = south = 0.0);
+    #endif
     if (abs(n.x) < 0.5) p.x = keepSide(p.x, here.r, east);
     else if (abs(n.x) < 0.8) p.x = keepSide(p.x, 1.0, 1.0);
     if (abs(n.z) < 0.5) p.z = keepSide(p.z, here.g, south);
@@ -391,7 +452,7 @@ function makeWallTexture(layout: MazeLayout): THREE.DataTexture {
   const pillarMask = new Uint8Array(w * h);
   for (const s of layout.segments) {
     const [x, z] = s.axis === "x" ? [s.line, s.along] : [s.along, s.line];
-    data[(z * w + x) * 4 + (s.axis === "x" ? 0 : 1)] = s.kind === "half" ? halfWall : 1;
+    data[(z * w + x) * 4 + (s.axis === "x" ? 0 : 1)] = s.kind === "half" ? halfWall : s.kind === "arch" ? 2 : s.kind === "tunnel" ? 3 : 1;
   }
   for (const p of layout.pillars) {
     const jx = Math.round(p.x / layout.cellSize);
@@ -404,6 +465,18 @@ function makeWallTexture(layout: MazeLayout): THREE.DataTexture {
   }
   pillarMask.forEach((mask, i) => (data[i * 4 + 2] = mask / 255));
   const tex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat, THREE.FloatType);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Floor height, and tunnel code per cell. */
+function makeCellTexture(layout: MazeLayout): THREE.DataTexture {
+  const { nx, nz, maxHeight } = layout;
+  const data = new Float32Array(nx * nz * 2);
+  for (let z = 0; z < nz; z++) {
+    for (let x = 0; x < nx; x++) data.set([layout.floorAt(x, z) / maxHeight, layout.tunnelAt(x, z)], (z * nx + x) * 2);
+  }
+  const tex = new THREE.DataTexture(data, nx, nz, THREE.RGFormat, THREE.FloatType);
   tex.needsUpdate = true;
   return tex;
 }
@@ -474,6 +547,7 @@ export class LightmapBaker {
   readonly atlas: LightmapAtlas;
   readonly target: THREE.WebGLRenderTarget;
   readonly wallTexture: THREE.DataTexture;
+  readonly cellTexture: THREE.DataTexture | null;
   done = false;
 
   private passes: Array<(gl: THREE.WebGLRenderer) => void> = [];
@@ -488,15 +562,18 @@ export class LightmapBaker {
     layout: MazeLayout,
     lights: BakeLight[],
     surfaces: { wall: BakeSurface; floor: BakeSurface; ceiling: BakeSurface },
-    ambient: number
+    ambient: number,
+    water?: Record<string, THREE.IUniform>
   ) {
-    const maxSize = Math.min(4096, gl.capabilities.maxTextureSize);
-    this.atlas = makeAtlas(layout, layout.stack ? STACK_DENSITY : DIRECT_DENSITY, maxSize);
+    // Tall levels are narrow but need a long strip of atlas for each wall
+    const maxSize = Math.min(layout.relief ? 6144 : 4096, gl.capabilities.maxTextureSize);
+    this.atlas = makeAtlas(layout, layout.stack || layout.relief ? STACK_DENSITY : DIRECT_DENSITY, maxSize);
     const low = makeAtlas(layout, Math.min(INDIRECT_DENSITY, this.atlas.density), maxSize);
 
     this.target = makeTarget(this.atlas);
     const stackTextures = layout.stack && makeStackTextures(layout.stack);
     this.wallTexture = stackTextures?.walls ?? makeWallTexture(layout);
+    this.cellTexture = layout.relief ? makeCellTexture(layout) : null;
     const { lightTex, indexTex } = makeLightTextures(layout, layout.stack ? wrapLights(layout.stack, lights) : lights);
     const white = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
     white.needsUpdate = true;
@@ -510,11 +587,14 @@ export class LightmapBaker {
     if (layout.pillars.length) defines.HAS_PILLARS = "";
     if (layout.maxHeight > layout.wallHeight) defines.HAS_CHAMBERS = "";
     if (layout.stack) Object.assign(defines, STACK_DEFINES);
+    if (water) Object.assign(defines, { HAS_WATER: "", LAMPS });
+    if (layout.relief) Object.assign(defines, { HAS_RELIEF: "", HAS_CHAMBERS: "" });
     const common = (atlas: LightmapAtlas) => ({
       uGrid: { value: new THREE.Vector4(layout.nx, layout.nz, layout.cellSize, layout.maxHeight) },
       uAtlas: { value: atlasVector(atlas) },
       uAtlasSize: { value: new THREE.Vector2(atlas.width, atlas.height) },
       uWalls: { value: this.wallTexture },
+      uCells: { value: this.cellTexture },
       uPillarHalf: { value: (layout.pillars[0]?.size ?? 0) / 2 },
       uStack: { value: stackVector(layout, atlas) },
       uBoxes: { value: stackTextures?.boxes ?? null },
@@ -566,6 +646,7 @@ export class LightmapBaker {
       const next = makeTarget(low);
       const gather = material(GATHER_FRAGMENT, {
         ...common(low),
+        ...water,
         uSource0: { value: this.target.textures[0] },
         uSource1: { value: this.target.textures[1] },
         uPrevious0: { value: previous.textures[0] },
@@ -659,5 +740,6 @@ export class LightmapBaker {
     this.releaseScratch();
     this.target.dispose();
     this.wallTexture.dispose();
+    this.cellTexture?.dispose();
   }
 }

@@ -24,6 +24,12 @@ export class GeometryBuffer {
   storey = 0;
   /** Take light from the floor at this point instead of from the nearest wall. */
   anchor: V3 | null = null;
+  /** Take light from the wall at these points instead, one for each corner of a quad. */
+  lightPoints: V3[] | null = null;
+  /** Normals for each corner of a quad on something curved. */
+  cornerNormals: V3[] | null = null;
+  /** How bright to make each corner of a quad, on top of its colour. */
+  cornerShade: number[] | null = null;
   /**
    * On warped levels everything is given in plan coordinates and bent on the way
    * in. With this set it is moved instead, and keeps its shape.
@@ -63,7 +69,7 @@ export class GeometryBuffer {
     const base = this.position.length / 3;
     const facing = this.turn(normal, (corners[0][0] + corners[2][0]) / 2, (corners[0][2] + corners[2][2]) / 2);
     corners.forEach(([x, y, z], i) => {
-      this.vertex(x, y, z, facing, style, uvs ? uvs[i * 2] : 0, uvs ? uvs[i * 2 + 1] : 0, lightNormal);
+      this.vertex(x, y, z, this.cornerNormals?.[i] ?? facing, style, uvs ? uvs[i * 2] : 0, uvs ? uvs[i * 2 + 1] : 0, lightNormal, this.lightPoints?.[i], this.cornerShade?.[i]);
     });
     this.index.push(base, base + 1, base + 2, base, base + 2, base + 3);
   }
@@ -152,7 +158,7 @@ export class GeometryBuffer {
     return [a * scale, n[1] * scale, b * scale];
   }
 
-  private vertex(x: number, y: number, z: number, n: V3, s: PropStyle, u: number, v: number, ln: V3) {
+  private vertex(x: number, y: number, z: number, n: V3, s: PropStyle, u: number, v: number, ln: V3, from?: V3, shade = 1) {
     const { warp, placement } = this;
     if (warp) {
       const [wx, wz] = placement ? placement.point(x, z) : warp.point(x, z);
@@ -160,8 +166,8 @@ export class GeometryBuffer {
       if (placement && !this.anchor) [x, z] = warp.plan(wx, wz);
     } else this.position.push(x, y, z);
     this.normal.push(...n);
+    if (from) [x, y, z] = from;
     this.uv.push(u, v);
-    let shade = 1;
     if (this.anchor) {
       lightmapUV(this.layout, this.atlas, ...this.anchor, 0, 1, 0, this.scratch, this.storey);
       // One light level for the whole piece, so let its shape do the shading

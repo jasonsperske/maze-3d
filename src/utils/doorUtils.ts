@@ -1,3 +1,4 @@
+import { type DoorRules } from "./relief";
 import { type MazeCell } from './mazeGenerator';
 
 export interface DoorEntry {
@@ -62,7 +63,8 @@ export function listMazeDoors(
   _halfHeightFrequency: number,
   // When set, doors are placed only at these wall positions (key = "x,z,direction").
   // Bypasses random placement.
-  explicitDoors?: Map<string, string>
+  explicitDoors?: Map<string, string>,
+  rules?: DoorRules
 ): DoorEntry[] {
   const random = makeSeededRandom(seed);
   const halfRandom = makeSeededRandom(seed ^ 0xf00d);
@@ -83,6 +85,8 @@ export function listMazeDoors(
       hasDoor = label !== null;
     } else {
       hasDoor = random() < doorFrequency;
+      const key = `${x},${z},${direction}`;
+      if (rules) hasDoor = (hasDoor && !rules.never.has(key)) || rules.always.has(key);
       if (!hasDoor && halfHeightPartitions) halfRandom();
     }
     if (!hasDoor) return;

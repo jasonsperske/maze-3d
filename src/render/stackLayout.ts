@@ -260,6 +260,9 @@ export function buildStackLayout(stack: Stack, woodColor = DEFAULT_WOOD): MazeLa
     })),
     pillars: [],
     ceilingAt: () => rise,
+    floorAt: () => 0,
+    tunnelAt: () => 0,
+    cavernAt: () => false,
     segmentAt: () => undefined,
     stack: runtime,
   };

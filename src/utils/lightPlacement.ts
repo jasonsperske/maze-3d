@@ -14,6 +14,7 @@ export type FixtureState = "steady" | "flicker-a" | "flicker-b" | "dead";
 export type LightFixture = { state: FixtureState } & (
   | { kind: "ceiling-pendant"; cell: Cell; position: Vec3 }
   | { kind: "fluorescent";     cell: Cell; position: Vec3 }
+  | { kind: "skylight";        cell: Cell; position: Vec3 }
   | { kind: "floor-lamp";      cell: Cell; position: Vec3; direction: Vec3 }
   | { kind: "corner-spot";     cell: Cell; position: Vec3; direction: Vec3 }
   | { kind: "wall-sconce";     cell: Cell; position: Vec3; direction: Vec3 }
@@ -107,7 +108,7 @@ export function placeLights(
     const cz = z * cellSize + cellSize / 2;
     const state = nextState();
 
-    if (style === "ceiling-pendant" || style === "fluorescent") {
+    if (style === "ceiling-pendant" || style === "fluorescent" || style === "skylight") {
       out.push({
         kind: style,
         state,

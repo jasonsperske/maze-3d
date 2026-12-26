@@ -8,6 +8,7 @@ import { buildMazeGeometry } from "./mazeGeometry";
 import { type MazeLayout } from "./mazeLayout";
 import { makeFixtureTexture, makeMazeMaterial, makeWorldUniforms, type WorldUniforms } from "./mazeMaterial";
 import { buildStackGeometry } from "./stackGeometry";
+import { makeWaterTextures } from "./water";
 import { renderPictures, renderSurface, withTarget, type SurfaceTextures } from "./surfaceTextures";
 
 /** Below this the floor is polished enough to be worth tracing reflections in. */
@@ -41,6 +42,8 @@ export class MazeWorld {
   private time = 0;
   private compiling: Promise<void> | null = null;
   private compiled = false;
+  private water: MazeLayout["water"];
+  private lastEye: THREE.Vector3 | null = null;
   /** Multi-storey levels: every copy of every block, with the height of its middle. */
   private stacked: Array<{ mesh: THREE.Mesh; y: number; range: number; shadowRange: number; lod?: "near" | "far" }> = [];
 
@@ -113,9 +116,15 @@ export class MazeWorld {
       tile: s.tile,
     });
     const lights = fixtures
-      .map((f, i) => fixtureLight(f, layout.cellSize, ceilingOver(layout, i), config.lightIntensity ?? 1))
+      .map((f, i) => fixtureLight(
+        f, layout.cellSize, ceilingOver(layout, f, i), config.lightIntensity ?? 1,
+        layout.stack ? undefined : layout.floorAt(f.cell.x, f.cell.z)
+      ))
       .filter((l) => l !== null)
       .concat(layout.stack?.lights ?? []);
+    this.water = layout.water;
+    const water = makeWaterTextures(layout.water, config.pools?.color ?? "#74e0e0");
+    if (water) this.disposables.push(water);
     this.baker = new LightmapBaker(
       gl,
       layout,
@@ -125,13 +134,15 @@ export class MazeWorld {
         floor: bakeSurface(surfaces.floor, config.floorColor),
         ceiling: bakeSurface(surfaces.ceiling, config.ceilingColor),
       },
-      config.ambientLight
+      config.ambientLight,
+      water?.uniforms
     );
 
     this.uniforms = makeWorldUniforms(
-      layout, this.baker.atlas, this.baker.target, this.baker.wallTexture, fixtures,
+      layout, this.baker.atlas, this.baker.target, this.baker.wallTexture, this.baker.cellTexture, fixtures,
       { haze: config.haze ?? 0 }
     );
+    Object.assign(this.uniforms, water?.uniforms);
     const macro = this.uniforms.uMacro.value as THREE.Texture;
     const fixtureTexture = makeFixtureTexture(layout, fixtures);
     const white = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
@@ -141,6 +152,7 @@ export class MazeWorld {
     const { uniforms } = this;
     const { stack } = layout;
     const storeys = stack !== undefined;
+    const relief = layout.relief !== undefined;
 
     // Created first on purpose: three draws opaque objects in material order,
     // and walls hide most of the floor and ceiling behind them.
@@ -150,11 +162,23 @@ export class MazeWorld {
       detail: surfaces.wall.detail,
       roughness: config.wallRoughness,
       normalScale: config.wallNormalScale,
+      water: water !== null,
       uniforms,
       storeys,
+      relief,
     });
-    const propMaterial = makeMazeMaterial({ kind: "props", uniforms, storeys });
+    const propMaterial = makeMazeMaterial({ kind: "props", uniforms, storeys, relief });
     const floorRoughness = config.floorRoughness ?? 1;
+    const reflection = {
+      fixtures: fixtureTexture,
+      wallMap: surfaces.wall.map ?? white,
+      ceilingMap: surfaces.ceiling.map ?? white,
+      wallColor: new THREE.Color(config.wallColor),
+      ceilingColor: new THREE.Color(config.ceilingColor),
+      tiles: new THREE.Vector2(1 / surfaces.wall.tile, 1 / surfaces.ceiling.tile),
+      pillars: layout.pillars.length > 0,
+      chambers: layout.maxHeight > layout.wallHeight || layout.relief !== undefined,
+    };
     const floorMaterial = makeMazeMaterial({
       kind: "surface",
       map: surfaces.floor.map,
@@ -163,19 +187,9 @@ export class MazeWorld {
       normalScale: config.floorNormalScale,
       uniforms,
       storeys,
-      reflection:
-        floorRoughness < REFLECTIVE_ROUGHNESS && !storeys
-          ? {
-              fixtures: fixtureTexture,
-              wallMap: surfaces.wall.map ?? white,
-              ceilingMap: surfaces.ceiling.map ?? white,
-              wallColor: new THREE.Color(config.wallColor),
-              ceilingColor: new THREE.Color(config.ceilingColor),
-              tiles: new THREE.Vector2(1 / surfaces.wall.tile, 1 / surfaces.ceiling.tile),
-              pillars: layout.pillars.length > 0,
-              chambers: layout.maxHeight > layout.wallHeight,
-            }
-          : undefined,
+      relief,
+      water: water !== null,
+      reflection: floorRoughness < REFLECTIVE_ROUGHNESS && !storeys ? reflection : undefined,
     });
     const ceilingMaterial = makeMazeMaterial({
       kind: "surface",
@@ -183,14 +197,16 @@ export class MazeWorld {
       detail: surfaces.ceiling.detail,
       roughness: config.ceilingRoughness,
       normalScale: config.ceilingNormalScale,
+      water: water !== null,
       uniforms,
       storeys,
+      relief,
     });
 
     this.disposables.push(wallMaterial, propMaterial, floorMaterial, ceilingMaterial);
     let pictureMaterial: THREE.Material | null = null;
     if (paint) {
-      pictureMaterial = makeMazeMaterial({ kind: "picture", map: paint.map, detail: paint.detail, uniforms, storeys });
+      pictureMaterial = makeMazeMaterial({ kind: "picture", map: paint.map, detail: paint.detail, uniforms, storeys, relief });
       this.disposables.push(pictureMaterial);
     }
     this.group.visible = false;
@@ -245,9 +261,24 @@ export class MazeWorld {
       this.disposables.push(g);
     };
     geometry.walls.forEach((g) => add(g, wallMaterial, true));
+    geometry.caverns.forEach((g) => add(g, wallMaterial, true));
     geometry.props.forEach((g) => add(g, propMaterial, true));
+    if (geometry.slides.length) {
+      const flowMaterial = makeMazeMaterial({ kind: "flow", uniforms, relief, water: true });
+      this.disposables.push(flowMaterial);
+      for (const { shell, flow } of geometry.slides) {
+        add(shell, propMaterial, true);
+        add(flow, flowMaterial, false);
+      }
+    }
     add(geometry.floor, floorMaterial, false);
     add(geometry.ceiling, ceilingMaterial, false);
+    if (geometry.water) {
+      // Last, so that the deck in front of it is already there to hide it
+      const waterMaterial = makeMazeMaterial({ kind: "water", roughness: 0.06, uniforms, relief, water: true, reflection });
+      this.disposables.push(waterMaterial);
+      add(geometry.water, waterMaterial, false);
+    }
     if (geometry.pictures && pictureMaterial) add(geometry.pictures, pictureMaterial, false);
   }
 
@@ -268,8 +299,19 @@ export class MazeWorld {
       mesh.castShadow = distance < shadowRange;
     }
     this.time += Math.min(delta, 0.1);
+    if (this.water) this.stir(this.water, camera.position, Math.max(delta, 1e-3));
     this.uniforms.uFade.value = THREE.MathUtils.smoothstep(this.time, 0.1, FADE_SECONDS);
     this.uniforms.uFlick.value.set(flicker(this.time, 0), flicker(this.time, 37.7));
+  }
+
+  /** Rings spread from the player while they move through a pool, and die down after. */
+  private stir(water: NonNullable<MazeLayout["water"]>, eye: THREE.Vector3, delta: number) {
+    this.uniforms.uTime.value = this.time;
+    const last = (this.lastEye ??= eye.clone());
+    const speed = Math.hypot(eye.x - last.x, eye.z - last.z) / delta;
+    last.copy(eye);
+    const target = water.depthAt(eye.x, eye.z) > 0 ? 0.12 + 0.88 * Math.min(1, speed / 2) : 0;
+    this.uniforms.uWade.value += (target - this.uniforms.uWade.value) * (1 - Math.exp(-2.5 * delta));
   }
 
   /** Compile the real materials while the bake runs, so revealing them doesn't hitch. */
@@ -294,10 +336,10 @@ export class MazeWorld {
 }
 
 /** Height of the ceiling a fixture hangs from. */
-function ceilingOver(layout: MazeLayout, fixture: number): number {
+function ceilingOver(layout: MazeLayout, fixture: LightFixture, index: number): number {
   const { stack } = layout;
-  if (!stack) return layout.wallHeight;
-  const { storey, fixture: { cell } } = stack.fixtures[fixture];
+  if (!stack) return layout.ceilingAt(fixture.cell.x, fixture.cell.z);
+  const { storey, fixture: { cell } } = stack.fixtures[index];
   return storey * stack.rise + stack.ceiling(cell.x, cell.z, storey);
 }
 
