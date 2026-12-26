@@ -138,6 +138,14 @@ export function PostEffects({ look, proximityRef, options, exposure = 1, bloom =
   useEffect(() => () => pipeline.dispose(), [pipeline]);
 
   useFrame(({ size, viewport }, delta) => {
+    if (gl.xr.isPresenting) {
+      // There is a frame or two of a headset before this unmounts. The full-screen
+      // passes' camera would leave its near plane of 0 behind on the session, and
+      // with that nothing in the headset has any depth.
+      gl.setRenderTarget(null);
+      gl.render(scene, camera);
+      return;
+    }
     const ratio = Math.min(viewport.dpr, MAX_PIXEL_RATIO) * pipeline.governor.sample(delta);
     pipeline.resize(size.width * ratio, size.height * ratio);
 
