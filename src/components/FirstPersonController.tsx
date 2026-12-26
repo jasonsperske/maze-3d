@@ -4,7 +4,10 @@ import { Vector3, Euler, Quaternion, Raycaster, Vector2, type Group } from "thre
 import { XROrigin, useXR, useXRInputSourceState } from "@react-three/xr";
 import { type MazeCell } from "../utils/mazeGenerator";
 import { type Pillar } from "../utils/openPlan";
-import { type DoorPlacement } from "../render/mazeLayout";
+import { clearOfLedges, hitsArch, hitsLedge, type DoorPlacement, type MazeLayout } from "../render/mazeLayout";
+import { keepInTunnel } from "../utils/tunnels";
+import { slideAt, slideFrom, slideNear, type Slide } from "../utils/slides";
+import { WATER_DROP } from "../utils/pools";
 import { EYE_HEIGHT, type StackRuntime } from "../render/stackLayout";
 import { standing, stepFeet, wrapHeight } from "../utils/fall";
 import { ScreenFade } from "./ScreenFade";
@@ -16,6 +19,7 @@ interface FirstPersonControllerProps {
   doors: DoorPlacement[];
   /** Multi-storey levels: takes over collision, and puts ground under the player. */
   stack?: StackRuntime;
+  layout: MazeLayout;
   position: Vector3;
   initialRotation?: Euler;
   onPositionChange: (position: Vector3) => void;
@@ -34,6 +38,11 @@ const THUMBSTICK = "xr-standard-thumbstick";
 // Falling is a sight worth having on a screen and a horrible one in a headset.
 const FALL = { after: 3.2, over: 1.3 };
 const XR_FALL = { after: 0.15, over: 0.35 };
+const GRAVITY = 9.8;
+const BODY = 0.3; // how close the player can get to a wall
+const SHOVE_SPEED = 3; // m/s, away from the face of a ledge just stepped off
+// Down a waterslide: how much of gravity gets through, and what the water takes back
+const RIDE = { start: 2.2, slip: 0.75, drag: 0.021, eye: 0.85, settle: 0.7 };
 const WORLD_UP = new Vector3(0, 1, 0);
 
 function deadZone(value: number): number {
@@ -50,6 +59,7 @@ export function FirstPersonController({
   pillars,
   doors,
   stack,
+  layout,
   position,
   initialRotation,
   onPositionChange,
@@ -87,6 +97,17 @@ export function FirstPersonController({
   const lastDoor = useRef<DoorPlacement | null>(null);
   const fall = useRef(standing());
   const fade = useRef(0);
+  // Metres the player is standing below the deck, in a pool
+  const sink = useRef(0);
+  const swell = useRef(0);
+  const { water } = layout;
+  const cellOf = (v: number) => Math.floor(v / cellSize);
+  // Levels with ledges: height of the ground underfoot, or of the feet on the way down
+  const feet = useRef(layout.floorAt(cellOf(position.x), cellOf(position.z)));
+  const falling = useRef(0);
+  const ride = useRef<{ slide: Slide; s: number; speed: number; time: number; x: number; z: number; eye: number } | null>(null);
+  // Speed carried off the end of a slide, until the water has taken it
+  const coast = useRef({ x: 0, z: 0 });
 
   // --- WebXR ---------------------------------------------------------------
   // In a session three drives the camera from the headset pose, so moving the
@@ -267,13 +288,21 @@ export function FirstPersonController({
     const localX = newPosition.x - mazeX * cellSize;
     const localZ = newPosition.z - mazeZ * cellSize;
 
-    const buffer = 0.3;
+    const buffer = BODY;
 
     // Check collision with walls
     if (cell.walls.north && localZ < buffer) return true;
     if (cell.walls.south && localZ > cellSize - buffer) return true;
     if (cell.walls.west && localX < buffer) return true;
     if (cell.walls.east && localX > cellSize - buffer) return true;
+
+    if (layout.relief && hitsLedge(layout, newPosition.x, newPosition.z, feet.current, buffer)) return true;
+    // The end of a slide hangs low over the water. Anyone already under it can leave.
+    if (layout.slides) {
+      const near = slideNear(layout.slides, newPosition.x, newPosition.z, feet.current - sink.current);
+      if (near < 1.1 && near < slideNear(layout.slides, from.x, from.z, feet.current - sink.current)) return true;
+    }
+    if (hitsArch(layout, newPosition.x, newPosition.z, buffer)) return true;
 
     // Freestanding open-plan columns (axis-aligned boxes)
     if (pillars) {
@@ -353,6 +382,125 @@ export function FirstPersonController({
     return new Vector3(spot.x, spot.y + EYE_HEIGHT, spot.z);
   };
 
+  // Tunnels have curved walls, so rather than stopping the player they turn them
+  const bend = (x: number, z: number): [number, number] => {
+    const [cx, cz] = [cellOf(x), cellOf(z)];
+    const code = layout.tunnelAt(cx, cz);
+    if (!code) return [x, z];
+    const [lx, lz] = keepInTunnel(code, cellSize, x - cx * cellSize, z - cz * cellSize, BODY);
+    return [cx * cellSize + lx, cz * cellSize + lz];
+  };
+
+  // Get into the slide at (x, z), if there is one there and the player isn't already in it
+  const board = (x: number, z: number, eye: number) => {
+    if (ride.current || !layout.slides || falling.current > 0) return;
+    const slide = slideFrom(layout.slides, x, z, feet.current);
+    if (!slide) return;
+    const [top] = slide.points;
+    ride.current = { slide, s: Math.hypot(x - top.x, z - top.z), speed: RIDE.start, time: 0, x, z, eye };
+  };
+
+  // Carry whoever is in a slide on down it. `turn` is how much of the bend to take
+  // the view round, facing `yaw`, and `lean` how far to be thrown up the outside.
+  const glide = (r: NonNullable<typeof ride.current>, delta: number, yaw: number, leaning: number) => {
+    const dt = Math.min(delta, 0.05);
+    const before = slideAt(r.slide, r.s);
+    const ahead = slideAt(r.slide, r.s + 0.5);
+    r.speed += (GRAVITY * RIDE.slip * Math.max(0, before.y - ahead.y) * 2 - RIDE.drag * r.speed * r.speed) * dt;
+    r.speed = Math.max(1.5, r.speed);
+    r.s += r.speed * dt;
+    r.time += dt;
+    const at = slideAt(r.slide, r.s);
+    const settled = Math.min(1, r.time / RIDE.settle);
+    const seated = settled * settled * (3 - 2 * settled);
+    const lean = Math.max(-0.32, Math.min(0.32, at.curve * r.speed * r.speed * 0.022)) * seated * leaning;
+    const hold = 1 - Math.exp(-6 * dt * (1 + r.time * 4));
+    r.x += (at.x + Math.cos(at.yaw) * lean - r.x) * hold + (at.x - before.x) * (1 - hold);
+    r.z += (at.z - Math.sin(at.yaw) * lean - r.z) * hold + (at.z - before.z) * (1 - hold);
+    let turn = at.yaw - before.yaw;
+    if (r.time < 1.2) {
+      // Feet first
+      const off = at.yaw - yaw;
+      turn += Math.atan2(Math.sin(off), Math.cos(off)) * (1 - Math.exp(-3 * dt));
+    }
+    if (r.s >= r.slide.length) {
+      coast.current = { x: -Math.sin(at.yaw) * r.speed, z: -Math.cos(at.yaw) * r.speed };
+      ride.current = null;
+      feet.current = layout.floorAt(cellOf(r.x), cellOf(r.z));
+      falling.current = 0;
+    }
+    return { turn, seated, bottom: at.y, rise: Math.abs(lean) * 0.2 };
+  };
+
+  // What's left of the speed off the end of a slide, as a step for this frame
+  const carry = (delta: number, step: Vector3) => {
+    const { x, z } = coast.current;
+    if (!x && !z) return;
+    step.x += x * delta;
+    step.z += z * delta;
+    const slow = Math.hypot(x, z) < 0.05 ? 0 : Math.exp(-2.2 * delta);
+    coast.current = { x: x * slow, z: z * slow };
+  };
+
+  // Sat in a slide the player only gets to look around. True until it lets go of them.
+  const slideDown = (delta: number): boolean => {
+    const { current: p } = currentPosition;
+    board(p.x, p.z, p.y - feet.current);
+    const { current: r } = ride;
+    if (!r) return false;
+    euler.current.setFromQuaternion(camera.quaternion);
+    const { turn, seated, bottom, rise } = glide(r, delta, euler.current.y, 1);
+    p.set(r.x, bottom + r.eye + (RIDE.eye - r.eye) * seated + rise, r.z);
+    euler.current.y += turn;
+    camera.quaternion.setFromEuler(euler.current);
+    onRotationChange?.(euler.current.clone());
+    // Under, before coming up again
+    if (!ride.current) sink.current = 1.65;
+    return ride.current !== null;
+  };
+
+  // Over a ledge there is only down. Returns whether the player is in the air.
+  const drop = (x: number, z: number, delta: number): boolean => {
+    const ground = layout.floorAt(cellOf(x), cellOf(z));
+    if (feet.current <= ground) {
+      falling.current = 0;
+      feet.current = ground;
+      return false;
+    }
+    // Stepped into a slide, which takes over from here
+    if (falling.current === 0 && layout.slides && slideFrom(layout.slides, x, z, feet.current)) return false;
+    falling.current += GRAVITY * Math.min(delta, 0.05);
+    feet.current -= falling.current * Math.min(delta, 0.05);
+    if (feet.current > ground) return true;
+    // Go in deep, and bob back up
+    if (water && water.depthAt(x, z) > 0.8) sink.current = Math.min(1.55, water.sinkAt(x, z) + falling.current * 0.03);
+    feet.current = ground;
+    falling.current = 0;
+    return false;
+  };
+
+  // Having gone over a ledge, get clear of its face. Left overlapping it, the player
+  // would be inside a wall at the bottom, with every way out of it blocked.
+  const shove = (x: number, z: number, most: number): [number, number] => {
+    const height = falling.current > 0 ? feet.current : feet.current + 0.3;
+    const [tx, tz] = clearOfLedges(layout, x, z, height, BODY);
+    const step = (by: number) => Math.max(-most, Math.min(most, by));
+    return [x + step(tx - x), z + step(tz - z)];
+  };
+
+  // Down the steps into a pool, or off the edge of it, and out again. Returns how
+  // far the view drops, with a slow swell once there's nothing to stand on.
+  const wade = (x: number, z: number, delta: number): number => {
+    if (!water) return 0;
+    const target = falling.current > 0 || feet.current > layout.floorAt(cellOf(x), cellOf(z)) ? 0 : water.sinkAt(x, z);
+    sink.current += (target - sink.current) * (1 - Math.exp(-7 * delta));
+    const floating = Math.max(0, water.depthAt(x, z) - target);
+    swell.current += delta;
+    return sink.current + Math.min(1, floating) * 0.035 * Math.sin(swell.current * 1.5);
+  };
+  // Water up to the chest is slow going
+  const drag = () => 1 - 0.4 * Math.min(1, sink.current);
+
   // Turn the rig about the head rather than about its own origin, so the world
   // spins around the player instead of swinging them through an arc whenever
   // they've walked away from where the session started.
@@ -408,6 +556,32 @@ export function FirstPersonController({
       return;
     }
 
+    // Down a slide it is the rig that rides, so that leaning and looking about work as
+    // they do anywhere else. No being thrown about, and the horizon stays level.
+    board(headWorld.x, headWorld.z, camera.matrix.elements[13]);
+    if (ride.current) {
+      const r = ride.current;
+      const { x, z } = r;
+      const { turn, seated, bottom } = glide(r, delta, yaw, 0);
+      rotateRigAroundHead(origin, turn, x, z);
+      origin.position.x += r.x - x;
+      origin.position.z += r.z - z;
+      // Sitting down, for somebody who may well be standing up
+      const lowered = Math.max(0, r.eye - RIDE.eye) * seated;
+      origin.position.y = bottom - lowered;
+      origin.updateMatrixWorld();
+      headWorld.setFromMatrixPosition(camera.matrix).applyMatrix4(origin.matrixWorld);
+      // Into the water from the height the slide left off at
+      if (!ride.current) sink.current = lowered - (bottom - feet.current);
+      fade.current = 0;
+      currentPosition.current.set(headWorld.x, bottom + EYE_HEIGHT, headWorld.z);
+      lastLegalHead.current.set(headWorld.x, 0, headWorld.z);
+      onPositionChange(currentPosition.current);
+      euler.current.set(0, yaw + turn, 0);
+      onRotationChange?.(euler.current);
+      return;
+    }
+
     // Undo any real-world walking that put the head inside a wall. The rig
     // slides so the head lands back where it was last legal — the maze stays
     // solid even for someone with a large play space.
@@ -440,14 +614,16 @@ export function FirstPersonController({
     const walkInput = -deadZone(leftController?.gamepad[THUMBSTICK]?.yAxis ?? 0);
 
     velocity.set(0, 0, 0);
-    if (walkInput !== 0 || strafeInput !== 0) {
+    const coasting = coast.current.x !== 0 || coast.current.z !== 0;
+    if (walkInput !== 0 || strafeInput !== 0 || coasting) {
       right.crossVectors(forward, WORLD_UP).normalize();
       velocity.addScaledVector(forward, walkInput);
       velocity.addScaledVector(right, strafeInput);
       // Analog sticks give partial speed; a fully deflected diagonal shouldn't
       // outrun a straight sprint.
       if (velocity.lengthSq() > 1) velocity.normalize();
-      velocity.multiplyScalar(XR_MOVE_SPEED * delta);
+      velocity.multiplyScalar(XR_MOVE_SPEED * drag() * delta);
+      carry(delta, velocity);
 
       if (!checkDoorCollision(velocity, headWorld)) {
         if (stack) {
@@ -470,6 +646,11 @@ export function FirstPersonController({
           origin.position.z += velocity.z;
           headWorld.z = testPosition.z;
         }
+        const [bx, bz] = bend(headWorld.x, headWorld.z);
+        origin.position.x += bx - headWorld.x;
+        origin.position.z += bz - headWorld.z;
+        headWorld.x = bx;
+        headWorld.z = bz;
         origin.updateMatrixWorld();
       }
     }
@@ -485,6 +666,31 @@ export function FirstPersonController({
       }
       const feet = currentPosition.current.y - EYE_HEIGHT;
       origin.position.y = feet - stack.stoop(headWorld.x, headWorld.z, feet);
+      origin.updateMatrixWorld();
+    }
+
+    if (layout.relief) {
+      // Falling isn't something to do to someone in a headset: blink, and be down
+      if (drop(headWorld.x, headWorld.z, delta)) {
+        feet.current = layout.floorAt(cellOf(headWorld.x), cellOf(headWorld.z));
+        falling.current = 0;
+        fade.current = 1;
+      } else fade.current = Math.max(0, fade.current - delta / 0.5);
+      // All at once, while it's dark
+      const [sx, sz] = shove(headWorld.x, headWorld.z, Infinity);
+      origin.position.x += sx - headWorld.x;
+      origin.position.z += sz - headWorld.z;
+      headWorld.x = sx;
+      headWorld.z = sz;
+      currentPosition.current.y = feet.current + EYE_HEIGHT;
+      origin.position.y = feet.current;
+      origin.updateMatrixWorld();
+    }
+    if (water) {
+      // Nobody gets to put their head under: there is nothing down there to see
+      const down = wade(headWorld.x, headWorld.z, delta);
+      const surface = down > WATER_DROP ? 0.2 - WATER_DROP - camera.matrix.elements[13] : -Infinity;
+      origin.position.y = feet.current + Math.max(-down, surface);
       origin.updateMatrixWorld();
     }
 
@@ -606,6 +812,12 @@ export function FirstPersonController({
       }
     }
 
+    if (slideDown(delta)) {
+      camera.position.copy(currentPosition.current);
+      onPositionChange(currentPosition.current);
+      return;
+    }
+
     const direction = new Vector3();
     const right = new Vector3();
 
@@ -626,10 +838,12 @@ export function FirstPersonController({
 
     // Only normalize if there's movement to avoid NaN
     if (velocity.length() > 0) {
-      velocity.normalize().multiplyScalar(moveSpeed * delta);
+      velocity.normalize().multiplyScalar(moveSpeed * drag() * delta);
 
       if (checkDoorCollision(velocity, camera.position)) return; // Stop movement while in door volume
     }
+
+    carry(delta, velocity);
 
     if (stack) {
       const { x, y, z } = currentPosition.current;
@@ -652,11 +866,20 @@ export function FirstPersonController({
       currentPosition.current.z = newPosition.z;
     }
 
+    if (layout.relief) {
+      const { current: p } = currentPosition;
+      [p.x, p.z] = bend(p.x, p.z);
+      drop(p.x, p.z, delta);
+      [p.x, p.z] = shove(p.x, p.z, SHOVE_SPEED * delta);
+      p.y = feet.current + EYE_HEIGHT;
+    }
+
     const woke = settle(currentPosition.current.x, currentPosition.current.z, delta, FALL);
     if (woke) currentPosition.current.copy(woke);
 
     camera.position.copy(currentPosition.current);
     if (stack) camera.position.y -= stack.stoop(camera.position.x, camera.position.z, camera.position.y - EYE_HEIGHT);
+    camera.position.y -= wade(camera.position.x, camera.position.z, delta);
     onPositionChange(currentPosition.current);
   });
 
@@ -664,7 +887,7 @@ export function FirstPersonController({
   return (
     <>
       <XROrigin ref={originRef} />
-      {stack && <ScreenFade amount={fade} />}
+      {(stack || layout.relief) && <ScreenFade amount={fade} />}
     </>
   );
 }

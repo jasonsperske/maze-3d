@@ -344,6 +344,30 @@ const MATERIALS: Record<SurfaceMaterialName, string> = {
       return s;
     }`,
 
+  // Small glazed squares, slightly pillowed, set a little unevenly in grout.
+  ceramic: /* glsl */ `
+    Surface surface(vec2 uv) {
+      Surface s;
+      vec2 g = uv * uCells;
+      vec2 id = mod(floor(g), uCells);
+      vec2 f = fract(g);
+      vec2 e = min(f, 1.0 - f) * uTile / uCells;
+      float edge = min(e.x, e.y);
+      float grout = 1.0 - smoothstep(0.0020, 0.0036, edge);
+      float pillow = smoothstep(0.0, 0.012, edge);
+      float cloud = fbm(uv + hash(id) * 0.5, 24.0);
+      s.color = uC0 * (0.93 + 0.07 * hash(id)) * (0.96 + 0.06 * cloud);
+      s.color = mix(s.color, uC1 * (0.85 + 0.25 * fbm(uv, 30.0)), grout);
+      // Limescale, and whatever grows where it never quite dries
+      float damp = smoothstep(0.50, 0.72, fbm(uv + 0.31, 4.0));
+      float low = uUpright * pow(1.0 - uv.y, 4.0) * (0.3 + 0.7 * fbm(uv + 0.1, 9.0));
+      s.color = mix(s.color, s.color * uC2, clamp((damp * (0.25 + 0.75 * grout) + low) * uWear, 0.0, 1.0));
+      s.height = pillow * 0.0011 - grout * 0.0009
+               + ((f.x - 0.5) * (hash(id + 2.0) - 0.5) + (f.y - 0.5) * (hash(id + 4.0) - 0.5)) * 0.0011;
+      s.rough = clamp(0.16 + 0.12 * cloud + damp * uWear * 0.3 + grout * 0.6, 0.1, 1.0);
+      return s;
+    }`,
+
   concrete: /* glsl */ `
     Surface surface(vec2 uv) {
       Surface s;
@@ -500,6 +524,7 @@ const DEFAULT_CELLS: Record<SurfaceMaterialName, [number, number]> = {
   flagstone: [5, 5],
   plaster: [1, 1],
   tile: [8, 8],
+  ceramic: [24, 24],
   concrete: [1, 1],
   slate: [1, 1],
   popcorn: [1, 1],

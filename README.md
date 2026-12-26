@@ -150,9 +150,89 @@ Navigate to `/level/<name>` — for example `/level/1` loads `public/static/leve
 | `widerRoomFrequency` | 0–1 | `0.2` | Probability that each internal wall is removed when `widerRooms` is enabled |
 | `lightStyle` | string | — | Fixture type; `"none"` leaves the flashlight as the only light |
 | `flashlightSpill` | number | `0` | Light scattered around the beam, enough to see the few metres around you |
-| `chambers` | list | — | Tall, unlit rooms: `{ "count": 2, "size": [8, 11], "height": 32 }`, size in cells, height in metres. List the biggest first |
+| `chambers` | list | — | Tall rooms: `{ "count": 2, "size": [8, 11], "height": 32 }`, size in cells, height in metres. List the biggest first. Unlit unless `"lit": true`. `"cavern": true` makes it one of the caverns below |
+| `arches` | 0–1 | `0` | Chance that a wall left standing is opened into an archway |
+| `pools` | object | — | Sunken pools and flooded corridors, see below |
+| `tiers` | object | — | Floors at different heights, with ledges you can drop off but not climb, see below |
+| `tunnels` | object | — | Low, unlit passages that bend, see below |
+| `slides` | object | — | Waterslides from ledges down into pools, see below |
+| `size` | [x, z] | `[25, 25]` | Cells each way |
+| `darkness` | 0–1 | `0` | Share of the level where the lights are out, in patches rather than here and there |
 | `carvings` | 0–1 | `0` | Chance that a wall face carries blind doorways, ribs or bosses, many left half cut |
 | `doorStyle` | object | — | `{ "color", "plain", "glow" }` — `plain` drops the panels, `glow` is the fraction lit from behind |
+
+### Levels with water in them
+
+Add a `pools` block and basins are let into the floor. You wade down the steps,
+or off the edge, and where it is too deep to stand you float. Doors and the place
+you start are always dry. Every chamber gets a pool of its own as well.
+
+```json
+"pools": { "count": 14, "size": [2, 5], "depth": [0.9, 1.3], "floods": 8 }
+```
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `count` | integer | `12` | Basins outside the chambers |
+| `size` | [min, max] | `[2, 5]` | Side length of a basin, in cells |
+| `depth` | [min, max] | `[0.9, 1.3]` | Metres. Past 1.35 you float |
+| `deepFrequency` | 0–1 | `0.25` | Chance that a basin is a deep one instead. The first chamber always gets the deepest there is, unless this is `0` |
+| `deepDepth` | [min, max] | `[4.5, 4.5]` | Metres, for the deep ones |
+| `lit` | 0–1 | `0` | How often a pool has lamps in its sides. Likelier where `darkness` has put out the ceiling lights |
+| `floods` | integer | `6` | Stretches of floor under ankle-deep water, walls and all |
+| `color` | CSS color | `#74e0e0` | What the water does to white light |
+
+The basins are lined with `wallTexture`, so give it something you would tile a
+pool with: `ceramic`. The `skylight` light style goes with it.
+
+### Levels with ledges and tunnels
+
+`tiers` puts the floor at several heights. It starts high where you wake up and
+goes down raggedly from there; where two heights meet in the open there is a
+ledge, with a dark line of tile along its edge. Dropping off is harmless and there
+is no way to climb back, so the generator makes sure that from anywhere you can
+end up there is a door you can walk to.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `count` | integer | `1` | Heights the floor comes in |
+| `drop` | number | `4.5` | Metres from each to the next |
+| `coverage` | 0–1 | `0.6` | How much of the maze is below the top one |
+| `overlooks` | 0–1 | `0.35` | How often a lower room has no ceiling beside a ledge |
+
+`tunnels` are 1.9 metres wide and 2.3 high, with curved bends and no lights. Some
+come out partway up the wall of somewhere lower.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `count` | integer | `0` | How many to try for |
+| `length` | [min, max] | `[6, 14]` | In cells |
+| `floodFrequency` | 0–1 | `0.35` | Chance of ankle-deep water, in levels with pools |
+
+Neither works together with `layers`.
+
+### Levels with caverns and waterslides
+
+A chamber with `"cavern": true` is on the lowest tier, and has walls and a ceiling that
+fold and bulge like the inside of a cave, in the same `wallTexture` as everywhere else.
+Its pool always has lamps in it, and that is most of the light there is. It needs
+`tiers` or `tunnels`.
+
+```json
+"chambers": [{ "count": 2, "size": [10, 12], "height": 27, "cavern": true }],
+"slides": { "count": 5, "tubes": 0.6 }
+```
+
+`slides` start from ledges, archways and tunnel mouths high up in chambers and end
+over deep water, so they need `tiers` and `pools`. Walk in at the top and there is
+nothing to do but look around until you're in the pool. That goes for headsets too.
+Riding turns the view with the slide, which not everybody's stomach will thank you for.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `count` | integer | — | How many to try for |
+| `colors` | list of CSS colors | yellow, red, blue | Taken in turn |
+| `tubes` | 0–1 | `0.5` | Chance that a long one is roofed over partway |
 
 ### Levels with more than one floor
 
@@ -188,7 +268,7 @@ railing and you keep falling until it goes dark and you wake up on another floor
 | `woodColor` | CSS color | `#957246` | Banisters, caps and furniture |
 
 `wallHeight`, textures, doors, half-height walls, pictures, fog and lights work as
-usual. `widerRooms`, `openPlan`, `chambers` and `carvings` are ignored, floors
+usual. `widerRooms`, `openPlan`, `chambers`, `carvings`, `arches` and `pools` are ignored, floors
 don't reflect, and lights go on the ceiling: `flush-mount`, `fluorescent`,
 `ceiling-pendant` or `none`. Any other `lightStyle` gives flush mounts.
 
@@ -210,7 +290,7 @@ material drawn on the GPU at load, with matching bumps and roughness.
 
 | Field | Description |
 |---|---|
-| `material` | `wallpaper`, `damask`, `carpet`, `ceiling-tile`, `planks`, `brick`, `flagstone`, `plaster`, `tile`, `concrete`, `slate`, `popcorn` |
+| `material` | `wallpaper`, `damask`, `carpet`, `ceiling-tile`, `planks`, `brick`, `flagstone`, `plaster`, `tile`, `concrete`, `slate`, `popcorn`, `ceramic` |
 | `colors` | Base, secondary (ink, second board, bare substrate), stain (mortar for brick and flagstone) |
 | `tileSize` | Metres per repeat. On walls, use the wall height so grime settles at the skirting |
 | `cells` | Motifs, boards or tiles per repeat |
@@ -231,6 +311,7 @@ with `floorRoughness` below `0.75` also picks up reflections. The older `noise`,
 | `4` | `/level/4/pt` | A hallway — wall sconces over polished checkerboard |
 | `5` | `/level/5/staufs-house` | Stauf's House — green damask, floorboards, pendant lamps, pictures |
 | `6` | `/level/6/house` | A house somebody kept adding floors to — carpeted stairs, honey oak banisters, popcorn ceilings, and pits with more house at the bottom |
+| `7` | `/level/7/poolrooms` | The poolrooms — white tile, arches, daylight from nowhere, deep water, unlit tunnels, ledges that only go one way, and waterslides down into caverns |
 
 ## Architecture
 
@@ -255,6 +336,8 @@ The maze and its light. Everything static is built once:
   blocks of 5×5 cells, so a view takes tens of draw calls rather than thousands
 - `stackGenerator.ts`, `stackLayout.ts`, `stackGeometry.ts` and `furniture.ts` do
   the same job for levels with several storeys, sharing the bake and materials
+- `src/utils/pools.ts` digs the basins; `water.ts` draws the water and, by following
+  each refracted ray down through them, everything under it
 - `surfaceTextures.ts` draws the wall, floor and ceiling materials on the GPU
 - `lightmapBaker.ts` ray-traces area-light shadows and two bounces of indirect
   light against the wall grid, a few passes per frame, into a lightmap. Lamps

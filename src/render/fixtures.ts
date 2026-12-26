@@ -10,6 +10,7 @@ const WHITE_METAL: PropStyle = { color: linear("#d5d2c6"), roughness: 0.5, metal
 const BRASS: PropStyle = { color: linear("#8a6a35"), roughness: 0.4, metalness: 0.7 };
 
 const FLUORESCENT = "#fff0c2";
+const DAYLIGHT = "#e6f6ff";
 const TUNGSTEN = "#ffc98a";
 const SCONCE = "#ffe3b8";
 const LANTERN = "#ffcf98";
@@ -18,6 +19,7 @@ const LANTERN = "#ffcf98";
 export function fixtureColor(kind: LightFixture["kind"]): THREE.Color {
   switch (kind) {
     case "fluorescent": return linear(FLUORESCENT);
+    case "skylight": return linear(DAYLIGHT);
     case "ceiling-pendant": return linear(TUNGSTEN);
     case "floor-lamp":
     case "corner-spot": return linear(LANTERN);
@@ -29,13 +31,20 @@ export const flickerChannel = (f: LightFixture): 0 | 1 | 2 =>
   f.state === "flicker-a" ? 1 : f.state === "flicker-b" ? 2 : 0;
 
 /** Fluorescent troffers span a 4×2 block of the 1/6-cell ceiling grid. */
-export const panelSize = (cellSize: number): [number, number] => [(cellSize * 2) / 3, cellSize / 3];
+const panelSize = (cellSize: number): [number, number] => [(cellSize * 2) / 3, cellSize / 3];
+
+/** Glowing panels are flat rectangles; everything else reads as a bulb. */
+export function panelOf(f: LightFixture, cellSize: number): [number, number] | null {
+  if (f.kind === "fluorescent") return panelSize(cellSize);
+  return f.kind === "skylight" ? [cellSize / 2, cellSize / 2] : null;
+}
 
 /** Where the glowing part of a fixture sits: used for reflections and the bake. */
 export function emitterPosition(f: LightFixture, wallHeight: number): THREE.Vector3 {
   const { x, y, z } = f.position;
   switch (f.kind) {
-    case "fluorescent": return new THREE.Vector3(x, wallHeight - 0.03, z);
+    case "fluorescent":
+    case "skylight": return new THREE.Vector3(x, wallHeight - 0.03, z);
     case "ceiling-pendant": return new THREE.Vector3(x, wallHeight - 0.62, z);
     case "floor-lamp": return new THREE.Vector3(x, y + 0.02, z);
     case "corner-spot":
@@ -48,7 +57,8 @@ export function fixtureLight(
   f: LightFixture,
   cellSize: number,
   wallHeight: number,
-  intensity: number
+  intensity: number,
+  floor = 0
 ): BakeLight | null {
   if (f.state === "dead") return null;
   const position = emitterPosition(f, wallHeight);
@@ -71,6 +81,13 @@ export function fixtureLight(
         size: panelSize(cellSize),
         direction: new THREE.Vector3(0, -1, 0),
         range: cellSize * 5,
+      });
+    case "skylight":
+      // Bigger halls get stronger daylight, or their pools would sit in the dark
+      return light(30 * Math.max(1, (wallHeight - floor) / 3.4) ** 1.25, {
+        size: [cellSize / 2, cellSize / 2],
+        direction: new THREE.Vector3(0, -1, 0),
+        range: cellSize * 6,
       });
     case "ceiling-pendant":
       return light(17, {});
@@ -125,6 +142,17 @@ export function addFixture(out: GeometryBuffer, f: LightFixture, cellSize: numbe
         DOWN,
         glow(4.5)
       );
+      break;
+    }
+    case "skylight": {
+      const r = cellSize / 4;
+      const lip = 0.05;
+      const [x0, x1, z0, z1] = [x - r, x + r, z - r, z + r];
+      out.box([x0, h - 0.04, z0], [x1, h, z0 + lip], WHITE_METAL, DOWN);
+      out.box([x0, h - 0.04, z1 - lip], [x1, h, z1], WHITE_METAL, DOWN);
+      out.box([x0, h - 0.04, z0 + lip], [x0 + lip, h, z1 - lip], WHITE_METAL, DOWN);
+      out.box([x1 - lip, h - 0.04, z0 + lip], [x1, h, z1 - lip], WHITE_METAL, DOWN);
+      out.quad([[x0, h - 0.012, z0], [x1, h - 0.012, z0], [x1, h - 0.012, z1], [x0, h - 0.012, z1]], DOWN, glow(4));
       break;
     }
     case "ceiling-pendant": {

@@ -26,9 +26,11 @@ const vertexShader = /* glsl */ `
     vec3 box = vec3(${RADIUS.toFixed(1)} * 2.0, min(uGrid.w, 4.0), ${RADIUS.toFixed(1)} * 2.0);
     vec3 drift = vec3(sin(uTime * 0.13 + seed.y * 40.0), -uTime * (0.012 + seed.x * 0.015), cos(uTime * 0.11 + seed.x * 40.0));
     vec3 p = seed * box + drift * vec3(0.35, 1.0, 0.35);
-    #ifdef HAS_STOREYS
-      // One storey's worth either side of the eye, wherever that is
-      box.y = uGrid.w;
+    #if defined(HAS_STOREYS) || defined(HAS_RELIEF)
+      // As much above the eye as below it, wherever that is
+      #ifdef HAS_STOREYS
+        box.y = uGrid.w;
+      #endif
       p.y = mod(p.y - cameraPosition.y, box.y) - box.y * 0.5 + cameraPosition.y;
     #else
       p.y = mod(p.y, box.y);
@@ -84,7 +86,7 @@ export function Dust({ layout, uniforms }: { layout: MazeLayout; uniforms: World
     const material = new THREE.ShaderMaterial({
       vertexShader,
       fragmentShader,
-      defines: layout.stack ? { ...STACK_DEFINES } : {},
+      defines: layout.stack ? { ...STACK_DEFINES } : layout.relief ? { HAS_RELIEF: "" } : {},
       uniforms: { ...uniforms, ...flashlightUniforms, uTime: { value: 0 }, uPixels: { value: 1000 } },
       blending: THREE.AdditiveBlending,
       depthWrite: false,

@@ -1,12 +1,17 @@
 import * as THREE from "three";
 import { type LevelConfig } from "../types/LevelConfig";
 import { type LightFixture } from "../utils/lightPlacement";
+import { ARCH } from "../utils/arches";
+import { TUNNEL, tunnelPoint } from "../utils/tunnels";
+import { SQUARES, WATER_DROP, type WaterMap } from "../utils/pools";
 import { makeSeededRandom } from "../utils/seededRandom";
+import { addCavern, inCavern } from "./cavernGeometry";
+import { addSlide } from "./slideGeometry";
 import { GeometryBuffer, type PropStyle } from "./geometryBuffer";
 import { HALF_THICKNESS, addDoor, addPicture, doorStyles, style } from "./wallDecor";
 import { addFixture } from "./fixtures";
 import { type LightmapAtlas } from "./lightmapAtlas";
-import { type MazeLayout, type WallSegment } from "./mazeLayout";
+import { sillOf, type MazeLayout, type WallSegment } from "./mazeLayout";
 
 /** Cells per merged block: small enough to cull, big enough to batch. */
 const CHUNK = 5;
@@ -19,6 +24,11 @@ export interface MazeGeometry {
   pictures: THREE.BufferGeometry | null;
   floor: THREE.BufferGeometry;
   ceiling: THREE.BufferGeometry;
+  water: THREE.BufferGeometry | null;
+  /** The folded walls and ceiling of each cavern. */
+  caverns: THREE.BufferGeometry[];
+  /** Waterslides, and the water on them. */
+  slides: Array<{ shell: THREE.BufferGeometry; flow: THREE.BufferGeometry }>;
 }
 
 export function buildMazeGeometry(
@@ -40,18 +50,29 @@ export function buildMazeGeometry(
   };
 
   const full = style(config.wallColor, 1);
+  const stripe = style(config.pools?.color ?? config.wallColor, 1);
+  stripe.color.multiplyScalar(0.4);
   const half = style(config.halfHeightColor, 1);
   const trim = config.trim ? style(config.trim.color, config.trim.roughness ?? 0.6) : null;
   const cap = trim ?? style("#3b3226", 0.6);
   const doorLook = doorStyles(config);
   const pictureFrame = style(config.pictures?.frameColor ?? "#5a4030", 0.42);
   const pictures = make();
+  // Walls carry on down to the water
+  const foot = layout.water ? -WATER_DROP : 0;
 
   // Both cells roll for doors/pictures on their own streams; decoration that
   // nothing else replicates gets its own.
   const pictureRandom = makeSeededRandom(seed ^ 0x91c7);
   const doorRandom = makeSeededRandom(seed ^ 0xd004);
   const carvingRandom = makeSeededRandom(seed ^ 0xca54);
+
+  // Lowest floor of the cells around a junction
+  const lowest = (line: number, j: number, axis: "x" | "z") => {
+    if (!layout.relief) return 0;
+    const [x, z] = axis === "x" ? [line, j] : [j, line];
+    return Math.min(layout.floorAt(x - 1, z - 1), layout.floorAt(x, z - 1), layout.floorAt(x - 1, z), layout.floorAt(x, z));
+  };
 
   const heightOf = (s: WallSegment | undefined) => (!s ? 0 : s.kind === "half" ? h / 2 : h);
 
@@ -63,6 +84,9 @@ export function buildMazeGeometry(
     const mid = (a + b) / 2;
     const height = heightOf(segment);
     const { walls, props } = axis === "x" ? chunkAt(plane - 0.01, mid) : chunkAt(mid, plane - 0.01);
+    const sill = sillOf(layout, segment);
+    // Height of the floor that things fixed to the wall are standing over
+    let ground = 0;
     const wallStyle = segment.kind === "half" ? half : full;
     const lines = axis === "x" ? nx : nz;
     const other = axis === "x" ? "z" : "x";
@@ -82,7 +106,7 @@ export function buildMazeGeometry(
           axis === "x" ? layout.ceilingAt(l, s) : layout.ceilingAt(s, l)
         )
       );
-      walls.wallQuad(other, at, side, plane - HALF_THICKNESS, plane + HALF_THICKNESS, 0, top, wallStyle);
+      walls.wallQuad(other, at, side, plane - HALF_THICKNESS, plane + HALF_THICKNESS, lowest(line, j, axis) + foot, top, wallStyle);
     };
     if (endA) cap2(from, -1);
     if (endB) cap2(to, 1);
@@ -96,8 +120,8 @@ export function buildMazeGeometry(
       const ln: [number, number, number] | undefined = facing
         ? axis === "x" ? [facing, 0, 0] : [0, 0, facing]
         : undefined;
-      if (axis === "x") out.box([plane + lo, y0, s0], [plane + hi, y1, s1], st, ln);
-      else out.box([s0, y0, plane + lo], [s1, y1, plane + hi], st, ln);
+      if (axis === "x") out.box([plane + lo, ground + y0, s0], [plane + hi, ground + y1, s1], st, ln);
+      else out.box([s0, ground + y0, plane + lo], [s1, ground + y1, plane + hi], st, ln);
     };
 
     const isDoor = segment.kind === "door";
@@ -112,14 +136,22 @@ export function buildMazeGeometry(
       const face = plane + side * HALF_THICKNESS;
       const facing = side > 0 ? line : line - 1;
       const ceilingHere = axis === "x" ? layout.ceilingAt(facing, along) : layout.ceilingAt(along, facing);
-      const top = segment.kind === "half" ? height : ceilingHere;
+      const [fx, fz] = axis === "x" ? [facing, along] : [along, facing];
+      // The rock around a tunnel is nobody's wall
+      if (layout.tunnelAt(fx, fz)) continue;
+      ground = layout.floorAt(fx, fz);
+      const top = segment.kind === "half" ? sill + height : ceilingHere;
 
       if (isDoor) {
-        walls.wallQuad(axis, face, side, from, mid - doorHalf, 0, top, full);
-        walls.wallQuad(axis, face, side, mid + doorHalf, to, 0, top, full);
-        walls.wallQuad(axis, face, side, mid - doorHalf, mid + doorHalf, doorTop, top, full);
+        walls.wallQuad(axis, face, side, from, mid - doorHalf, ground, top, full);
+        walls.wallQuad(axis, face, side, mid + doorHalf, to, ground, top, full);
+        walls.wallQuad(axis, face, side, mid - doorHalf, mid + doorHalf, ground + doorTop, top, full);
+      } else if (segment.kind === "arch") {
+        addArch(walls, { axis, plane, side, mid, from, to, foot: ground + foot, sill, top }, full);
+      } else if (segment.kind === "tunnel") {
+        addMouth(walls, { axis, plane, side, mid, from, to, foot: ground + foot, sill, top }, full);
       } else {
-        walls.wallQuad(axis, face, side, from, to, 0, top, wallStyle);
+        walls.wallQuad(axis, face, side, from, to, ground + foot, top, wallStyle);
       }
 
       if (trim) {
@@ -132,14 +164,16 @@ export function buildMazeGeometry(
         const s1 = blocked(along + 1) ? b : to + (endB ? 0.02 : 0);
         const runs: Array<[number, number]> = isDoor
           ? [[s0, mid - doorHalf - 0.09], [mid + doorHalf + 0.09, s1]]
-          : [[s0, s1]];
+          : segment.kind === "arch"
+            ? [[s0, mid - ARCH.radius], [mid + ARCH.radius, s1]]
+            : [[s0, s1]];
         const baseH = config.trim?.crown === false ? 0.11 : 0.2;
         for (const [r0, r1] of runs) {
           local(props, r0, r1, 0, baseH - 0.025, side * HALF_THICKNESS, side * (HALF_THICKNESS + 0.022), trim, side);
           local(props, r0, r1, baseH - 0.025, baseH, side * HALF_THICKNESS, side * (HALF_THICKNESS + 0.012), trim, side);
         }
         if ((config.trim?.crown ?? true) && height === h) {
-          const h = ceilingHere;
+          const h = ceilingHere - ground;
           local(props, s0, s1, h - 0.03, h, side * HALF_THICKNESS, side * (HALF_THICKNESS + 0.1), trim, side);
           local(props, s0, s1, h - 0.075, h - 0.03, side * HALF_THICKNESS, side * (HALF_THICKNESS + 0.055), trim, side);
           local(props, s0, s1, h - 0.12, h - 0.075, side * HALF_THICKNESS, side * (HALF_THICKNESS + 0.022), trim, side);
@@ -149,7 +183,7 @@ export function buildMazeGeometry(
       }
 
       if (isDoor) {
-        addDoor(props, local, { axis, plane, side, mid, doorHalf, doorTop, hingeRoll, glowRoll, floor: 0 }, doorLook);
+        addDoor(props, local, { axis, plane, side, mid, doorHalf, doorTop, hingeRoll, glowRoll, floor: ground }, doorLook);
       }
 
       if (segment.kind === "full" && carvingRandom() < (config.carvings ?? 0)) {
@@ -158,10 +192,11 @@ export function buildMazeGeometry(
 
       // Framed pictures: each face rolls independently.
       if (config.pictures && segment.kind === "full" && pictureRandom() < config.pictures.frequency) {
-        addPicture(props, pictures, local, { axis, plane, side, mid, width: cs, floor: 0 }, pictureFrame, pictureRandom);
+        addPicture(props, pictures, local, { axis, plane, side, mid, width: cs, floor: ground }, pictureFrame, pictureRandom);
       }
     }
 
+    ground = sill;
     if (segment.kind === "half") {
       local(props, from - 0.02, to + 0.02, height, height + 0.035, -0.13, 0.13, cap);
     }
@@ -169,8 +204,13 @@ export function buildMazeGeometry(
 
   // Where a tall chamber opens onto something lower, close the gap above.
   if (layout.maxHeight > h) addCeilingSteps(layout, chunkAt, full);
+  if (layout.relief) {
+    addLedges(layout, chunkAt, foot, full, stripe);
+    addTunnels(layout, chunkAt, foot, full);
+  }
 
   for (const p of layout.pillars) {
+    if (inCavern(layout, p.x, p.z)) continue;
     const { walls, props } = chunkAt(p.x, p.z);
     const [jx, jz] = [Math.round(p.x / cs), Math.round(p.z / cs)];
     const top = Math.max(
@@ -178,20 +218,44 @@ export function buildMazeGeometry(
       layout.ceilingAt(jx - 1, jz), layout.ceilingAt(jx, jz)
     );
     const r = p.size / 2;
+    const bottom = lowest(jx, jz, "x") + foot;
     for (const side of [1, -1] as const) {
-      walls.wallQuad("x", p.x + side * r, side, p.z - r, p.z + r, 0, top, full);
-      walls.wallQuad("z", p.z + side * r, side, p.x - r, p.x + r, 0, top, full);
+      walls.wallQuad("x", p.x + side * r, side, p.z - r, p.z + r, bottom, top, full);
+      walls.wallQuad("z", p.z + side * r, side, p.x - r, p.x + r, bottom, top, full);
     }
     if (trim) props.box([p.x - r - 0.02, 0, p.z - r - 0.02], [p.x + r + 0.02, 0.11, p.z + r + 0.02], trim);
   }
 
-  for (const f of fixtures) addFixture(chunkAt(f.position.x, f.position.z).props, f, cs, h);
+  for (const f of fixtures) addFixture(chunkAt(f.position.x, f.position.z).props, f, cs, layout.ceilingAt(f.cell.x, f.cell.z));
 
   // Floor and ceiling: UVs in metres, like the walls
   const w = nx * cs;
   const d = nz * cs;
   const floor = make();
-  floor.quad([[0, 0, d], [w, 0, d], [w, 0, 0], [0, 0, 0]], [0, 1, 0], style(config.floorColor, 1), [0, -d, w, -d, w, 0, 0, 0]);
+  const floorStyle = style(config.floorColor, 1);
+  const deck = (out: GeometryBuffer, x0: number, z0: number, x1: number, z1: number, y = 0) =>
+    out.quad([[x0, y, z1], [x1, y, z1], [x1, y, z0], [x0, y, z0]], [0, 1, 0], floorStyle, [x0, -z1, x1, -z1, x1, -z0, x0, -z0]);
+  let water: GeometryBuffer | null = null;
+  if (layout.water) {
+    addPoolSides(layout, layout.water, chunkAt, full);
+    // One sheet under everything: the deck hides it wherever it is dry
+    water = make();
+    layDeck(layout, true, (x0, z0, x1, z1, y) => deck(water!, x0, z0, x1, z1, y - WATER_DROP));
+  }
+  layDeck(layout, false, (x0, z0, x1, z1, y) => deck(floor, x0, z0, x1, z1, y));
+  const spec = config.wallTexture;
+  const tile = spec?.type === "surface" ? spec.tileSize / (spec.cells?.[0] ?? 1) : cs / 4;
+  const caverns = (layout.relief?.caverns ?? []).map((room, i) => {
+    const out = make();
+    addCavern(out, layout, room, full, seed ^ (0xcafe + i), tile);
+    return out;
+  });
+  const colors = config.slides?.colors ?? ["#e8b92e", "#e8553f", "#2f78b7"];
+  const slides = (layout.slides ?? []).map((slide) => {
+    const [shell, flow] = [make(), make()];
+    addSlide(shell, flow, layout, slide, colors[slide.color % colors.length]);
+    return { shell: shell.build(), flow: flow.build() };
+  });
   const ceiling = make();
   const ceilingStyle = style(config.ceilingColor, 1);
   const slab = (x0: number, z0: number, x1: number, z1: number, y: number) =>
@@ -199,7 +263,7 @@ export function buildMazeGeometry(
   if (layout.maxHeight === h) slab(0, 0, w, d, h);
   else {
     for (let x = 0; x < nx; x++) {
-      for (let z = 0; z < nz; z++) slab(x * cs, z * cs, (x + 1) * cs, (z + 1) * cs, layout.ceilingAt(x, z));
+      for (let z = 0; z < nz; z++) if (!layout.cavernAt(x, z)) slab(x * cs, z * cs, (x + 1) * cs, (z + 1) * cs, layout.ceilingAt(x, z));
     }
   }
 
@@ -210,10 +274,13 @@ export function buildMazeGeometry(
     pictures: pictures.empty ? null : pictures.build(),
     floor: floor.build(),
     ceiling: ceiling.build(),
+    water: water?.build() ?? null,
+    caverns: caverns.map((r) => r.build()),
+    slides,
   };
 }
 
-type ChunkAt = (x: number, z: number) => { walls: GeometryBuffer };
+type ChunkAt = (x: number, z: number) => { walls: GeometryBuffer; props: GeometryBuffer };
 
 function addCeilingSteps(layout: MazeLayout, chunkAt: ChunkAt, st: PropStyle) {
   const { nx, nz, cellSize: cs } = layout;
@@ -228,19 +295,237 @@ function addCeilingSteps(layout: MazeLayout, chunkAt: ChunkAt, st: PropStyle) {
         if (before === after || (segment && segment.kind !== "half")) continue;
         const side = after > before ? 1 : -1;
         const [low, high] = [Math.min(before, after), Math.max(before, after)];
+        const taller = side > 0 ? line : line - 1;
+        const ground = axis === "x" ? layout.floorAt(taller, along) : layout.floorAt(along, taller);
         const plane = line * cs;
         const edge = plane + side * HALF_THICKNESS;
         const a = along * cs - HALF_THICKNESS;
         const b = (along + 1) * cs + HALF_THICKNESS;
         const { walls } = axis === "x" ? chunkAt(plane, a + 1) : chunkAt(a + 1, plane);
-        walls.wallQuad(axis, edge, side, a, b, low, high, st);
-        soffit(walls, axis, Math.min(plane, edge), Math.max(plane, edge), a, b, low, st, [0, -1, 0]);
+        walls.wallQuad(axis, edge, side, a, b, Math.max(low, ground), high, st);
+        if (low > ground) soffit(walls, axis, Math.min(plane, edge), Math.max(plane, edge), a, b, low, st, [0, -1, 0]);
       }
     }
   }
 }
 
 type Normal = [number, number, number];
+
+/** One face of an archway. The first side also brings the way through it. */
+function addArch(
+  out: GeometryBuffer,
+  spot: { axis: "x" | "z"; plane: number; side: 1 | -1; mid: number; from: number; to: number; foot: number; sill: number; top: number },
+  st: PropStyle
+) {
+  const { axis, plane, side, mid, from, to, sill, top } = spot;
+  const { radius } = ARCH;
+  const spring = sill + ARCH.spring;
+  // Below the opening on the lower side of a ledge, it is all wall
+  const foot = Math.min(spot.foot, sill);
+  if (foot < sill - 1) out.wallQuad(axis, spot.plane + side * HALF_THICKNESS, side, mid - radius, mid + radius, foot, sill, st);
+  const other = axis === "x" ? "z" : "x";
+  const face = plane + side * HALF_THICKNESS;
+  const light: Normal = axis === "x" ? [side, 0, 0] : [0, 0, side];
+  const back = plane - side * HALF_THICKNESS;
+  const through = side > 0;
+  // Down to the water, if there is any
+  const base = sill + Math.max(foot - sill, -WATER_DROP);
+  out.wallQuad(axis, face, side, from, mid - radius, foot, top, st);
+  out.wallQuad(axis, face, side, mid + radius, to, foot, top, st);
+  if (through) {
+    out.wallQuad(other, mid - radius, 1, back, face, base, spring, st, light);
+    out.wallQuad(other, mid + radius, -1, back, face, base, spring, st, light);
+  }
+
+  const at = (s: number, y: number, d: number): Normal => (axis === "x" ? [d, y, s] : [s, y, d]);
+  // Left to right as seen from this side, so that the front faces out
+  const way = (axis === "x" ? side > 0 : side < 0) ? -1 : 1;
+  const count = 20;
+  for (let i = 0; i < count; i++) {
+    const [a, b] = [i, i + 1].map((k) => Math.PI * (1 - k / count));
+    const [sa, sb] = [mid + way * radius * Math.cos(a), mid + way * radius * Math.cos(b)];
+    const [ya, yb] = [spring + radius * Math.sin(a), spring + radius * Math.sin(b)];
+    out.quad([at(sa, ya, face), at(sb, yb, face), at(sb, top, face), at(sa, top, face)], light, st, [sa, ya, sb, yb, sb, top, sa, top]);
+    if (!through) continue;
+    const m = (a + b) / 2;
+    const inward = at(-way * Math.cos(m), -Math.sin(m), 0);
+    const [ra, rb] = [radius * a, radius * b];
+    out.quad(
+      [at(sa, ya, back), at(sb, yb, back), at(sb, yb, face), at(sa, ya, face)], inward, st,
+      [0, ra, 0, rb, 2 * HALF_THICKNESS, rb, 2 * HALF_THICKNESS, ra], light
+    );
+  }
+}
+
+/** A square opening into a tunnel, from the outside. */
+function addMouth(
+  out: GeometryBuffer,
+  spot: { axis: "x" | "z"; plane: number; side: 1 | -1; mid: number; from: number; to: number; foot: number; sill: number; top: number },
+  st: PropStyle
+) {
+  const { axis, plane, side, mid, from, to, foot, sill, top } = spot;
+  const other = axis === "x" ? "z" : "x";
+  const face = plane + side * HALF_THICKNESS;
+  const light: Normal = axis === "x" ? [side, 0, 0] : [0, 0, side];
+  const [d0, d1] = [Math.min(plane, face), Math.max(plane, face)];
+  const [s0, s1, head] = [mid - TUNNEL.half, mid + TUNNEL.half, sill + TUNNEL.height];
+  out.wallQuad(axis, face, side, from, s0, foot, top, st);
+  out.wallQuad(axis, face, side, s1, to, foot, top, st);
+  out.wallQuad(axis, face, side, s0, s1, head, top, st);
+  if (foot < sill - 1) out.wallQuad(axis, face, side, s0, s1, foot, sill, st);
+  out.wallQuad(other, s0, 1, d0, d1, sill - WATER_DROP, head, st, light);
+  out.wallQuad(other, s1, -1, d0, d1, sill - WATER_DROP, head, st, light);
+  soffit(out, axis, d0, d1, s0, s1, head, st, light);
+}
+
+/** The curved and straight walls of every tunnel. Floors and ceilings are laid with the rest. */
+function addTunnels(layout: MazeLayout, chunkAt: ChunkAt, foot: number, st: PropStyle) {
+  const { nx, nz, cellSize: cs } = layout;
+  for (let x = 0; x < nx; x++) {
+    for (let z = 0; z < nz; z++) {
+      const code = layout.tunnelAt(x, z);
+      if (!code) continue;
+      const { walls } = chunkAt((x + 0.5) * cs, (z + 0.5) * cs);
+      const [y0, y1] = [layout.floorAt(x, z) + foot, layout.floorAt(x, z) + TUNNEL.height];
+      const steps = code < 3 ? 1 : 14;
+      for (const side of [-1, 1] as const) {
+        const s = side * TUNNEL.half;
+        // Tiles keep their size around a bend: whole ones to each side of a cell
+        const length = code < 3 ? cs : (Math.PI / 2) * (cs / 2 + s);
+        for (let i = 0; i < steps; i++) {
+          const [u0, u1] = [(i / steps) * cs, ((i + 1) / steps) * cs];
+          const [a, b] = [tunnelPoint(code, cs, u0, s), tunnelPoint(code, cs, u1, s)];
+          const m = tunnelPoint(code, cs, (u0 + u1) / 2, s);
+          const n: Normal = [-side * m.ax, 0, -side * m.az];
+          const strip = (side < 0 ? x : x + 1) * cs;
+          const borrow = (u: number, y: number): Normal => [strip, y, z * cs + Math.min(cs - 0.1, Math.max(0.1, u))];
+          const inward = (p: typeof a): Normal => [-side * p.ax, 0, -side * p.az];
+          let ends = [{ ...a, u: u0, t: (i / steps) * length }, { ...b, u: u1, t: ((i + 1) / steps) * length }];
+          // Counter-clockwise from the front, whichever way the tunnel is going
+          if ((b.x - a.x) * -n[2] + (b.z - a.z) * n[0] > 0) ends = [ends[1], ends[0]];
+          const corners = [[0, y0], [1, y0], [1, y1], [0, y1]].map(([e, y]) => ({ ...ends[e], y }));
+          walls.lightPoints = corners.map((c) => borrow(c.u, c.y));
+          walls.cornerNormals = corners.map(inward);
+          const at = (c: (typeof corners)[number]): Normal => [x * cs + c.x, c.y, z * cs + c.z];
+          walls.quad(
+            [at(corners[0]), at(corners[1]), at(corners[2]), at(corners[3])], n, st,
+            corners.flatMap((c) => [c.t, c.y]), [-side, 0, 0]
+          );
+          walls.lightPoints = walls.cornerNormals = null;
+        }
+      }
+    }
+  }
+}
+
+/** The face of every drop, with a dark line of tile along the top of it. */
+function addLedges(layout: MazeLayout, chunkAt: ChunkAt, foot: number, st: PropStyle, stripe: PropStyle) {
+  const { nx, nz, cellSize: cs } = layout;
+  for (const axis of ["x", "z"] as const) {
+    const [lines, cells] = axis === "x" ? [nx, nz] : [nz, nx];
+    const cell = (l: number, s: number): [number, number] => (axis === "x" ? [l, s] : [s, l]);
+    for (let line = 1; line < lines; line++) {
+      for (let along = 0; along < cells; along++) {
+        const before = layout.floorAt(...cell(line - 1, along));
+        const after = layout.floorAt(...cell(line, along));
+        if (before === after) continue;
+        const kind = layout.segmentAt(axis, line, along)?.kind;
+        if (kind === "full" || kind === "door") continue;
+        const side = after < before ? 1 : -1;
+        const [low, high] = [Math.min(before, after), Math.max(before, after)];
+        const below = cell(side > 0 ? line : line - 1, along);
+        const top = Math.min(high, layout.ceilingAt(...below));
+        const plane = line * cs;
+        const face = plane + side * HALF_THICKNESS;
+        const open = kind === undefined;
+        const reach = open ? HALF_THICKNESS : kind === "arch" ? ARCH.radius - cs / 2 : TUNNEL.half - cs / 2;
+        const [a, b] = [along * cs - reach, (along + 1) * cs + reach];
+        const { walls } = axis === "x" ? chunkAt(plane + side, a + 1) : chunkAt(a + 1, plane + side);
+        if (open) walls.wallQuad(axis, face, side, a, b, low + foot, top, st);
+        if (top < high) continue;
+        const proud = face + side * 0.004;
+        walls.wallQuad(axis, proud, side, a, b, high - 0.15, high, stripe);
+        const [x0, x1, z0, z1] = axis === "x"
+          ? [Math.min(plane, proud), Math.max(plane, proud), a, b]
+          : [a, b, Math.min(plane, proud), Math.max(plane, proud)];
+        // The end of the upper floor, lit like the rest of it
+        const inland = plane - side * 0.05;
+        walls.lightPoints = [[x0, z1], [x1, z1], [x1, z0], [x0, z0]].map(([x, z]) => (axis === "x" ? [inland, high, z] : [x, high, inland]));
+        walls.quad([[x0, high, z1], [x1, high, z1], [x1, high, z0], [x0, high, z0]], [0, 1, 0], st, [x0, -z1, x1, -z1, x1, -z0, x0, -z0]);
+        walls.lightPoints = null;
+      }
+    }
+  }
+}
+
+/**
+ * Cover the floor in as few rectangles as a simple greedy pass finds, leaving out
+ * the pools. With `sheet` it covers all of it.
+ */
+function layDeck(layout: MazeLayout, sheet: boolean, add: (x0: number, z0: number, x1: number, z1: number, y: number) => void) {
+  const { water } = layout;
+  const scale = water && !sheet ? SQUARES : 1;
+  const [nx, nz, square] = [layout.nx * scale, layout.nz * scale, layout.cellSize / scale];
+  const height = (i: number, j: number) => layout.floorAt(Math.floor(i / scale), Math.floor(j / scale));
+  const done = new Uint8Array(nx * nz);
+  const free = (i: number, j: number) => !done[j * nx + i] && (scale === 1 || water!.depth[j * nx + i] === 0);
+  for (let j = 0; j < nz; j++) {
+    for (let i = 0; i < nx; i++) {
+      if (!free(i, j)) continue;
+      const y = height(i, j);
+      const same = (a: number, b: number) => free(a, b) && height(a, b) === y;
+      let i1 = i + 1;
+      while (i1 < nx && same(i1, j)) i1++;
+      let j1 = j + 1;
+      for (; j1 < nz; j1++) {
+        let whole = true;
+        for (let k = i; k < i1 && whole; k++) whole = same(k, j1);
+        if (!whole) break;
+      }
+      for (let b = j; b < j1; b++) done.fill(1, b * nx + i, b * nx + i1);
+      add(i * square, j * square, i1 * square, j1 * square, y);
+    }
+  }
+}
+
+const STEEL: PropStyle = { color: new THREE.Color("#c9d2d4"), roughness: 0.25, metalness: 0.25 };
+
+/** The few centimetres of pool wall above the water, and the ladders over them. */
+function addPoolSides(layout: MazeLayout, water: WaterMap, chunkAt: ChunkAt, st: PropStyle) {
+  const { nx, nz, square, depth } = water;
+  const wet = (i: number, j: number) => i >= 0 && j >= 0 && i < nx && j < nz && depth[j * nx + i] > 0;
+  for (const axis of ["x", "z"] as const) {
+    const [lines, squares] = axis === "x" ? [nx, nz] : [nz, nx];
+    const wetAt = (l: number, s: number) => (axis === "x" ? wet(l, s) : wet(s, l));
+    for (let line = 1; line < lines; line++) {
+      for (let s = 0; s < squares; s++) {
+        const [before, after] = [wetAt(line - 1, s), wetAt(line, s)];
+        if (before === after) continue;
+        const [plane, a] = [line * square, s * square];
+        const { walls } = axis === "x" ? chunkAt(plane, a) : chunkAt(a, plane);
+        // Lit by the deck: there is nothing in the bake for a wall this low
+        const [l, c] = [Math.floor((after ? line : line - 1) / SQUARES), Math.floor(s / SQUARES)];
+        const deck = axis === "x" ? layout.floorAt(l, c) : layout.floorAt(c, l);
+        walls.wallQuad(axis, plane, after ? 1 : -1, a, a + square, deck - WATER_DROP, deck, st, [0, 1, 0]);
+      }
+    }
+  }
+
+  for (const { x, z, dx, dz } of water.ladders) {
+    const { props } = chunkAt(x, z);
+    const deck = layout.floorAt(Math.floor((x + dx * 0.1) / layout.cellSize), Math.floor((z + dz * 0.1) / layout.cellSize));
+    for (const s of [-0.28, 0.28]) {
+      // Up out of the deck, over the edge and down into the water
+      const path = new THREE.CatmullRomCurve3(
+        [[-0.42, 0], [-0.42, 0.62], [-0.3, 0.84], [-0.08, 0.88], [0.1, 0.74], [0.14, 0.4], [0.14, -0.5]].map(
+          ([out, y]) => new THREE.Vector3(x + dx * out + dz * s, deck + y, z + dz * out + dx * s)
+        ),
+        false, "catmullrom", 0.4
+      );
+      props.geometry(new THREE.TubeGeometry(path, 28, 0.021, 8), new THREE.Matrix4(), STEEL, [0, 1, 0]);
+    }
+  }
+}
 
 /** Horizontal strip facing down: d0..d1 across the wall, a..b along it. */
 function soffit(

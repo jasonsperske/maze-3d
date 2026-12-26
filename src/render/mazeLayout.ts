@@ -1,7 +1,12 @@
 import { type MazeCell } from "../utils/mazeGenerator";
 import { type LevelConfig } from "../types/LevelConfig";
 import { type Pillar } from "../utils/openPlan";
+import { ARCH, inArch } from "../utils/arches";
 import { type CeilingMap } from "../utils/chambers";
+import { type Relief } from "../utils/relief";
+import { TUNNEL, tunnelOffset, type TunnelCode } from "../utils/tunnels";
+import { type Slide } from "../utils/slides";
+import { type WaterMap } from "../utils/pools";
 import { makeSeededRandom } from "../utils/seededRandom";
 import { type StackRuntime } from "./stackLayout";
 
@@ -15,7 +20,8 @@ export interface WallSegment {
   axis: Axis;
   line: number;
   along: number;
-  kind: "full" | "half" | "door";
+  /** Arches, and the mouths of tunnels, are full walls with a way through the middle. */
+  kind: "full" | "half" | "door" | "arch" | "tunnel";
 }
 
 export interface DoorPlacement {
@@ -41,10 +47,20 @@ export interface MazeLayout {
   segments: WallSegment[];
   doors: DoorPlacement[];
   pillars: Pillar[];
-  /** Ceiling height over a cell. */
+  /** Height of the ceiling over a cell. */
   ceilingAt(x: number, z: number): number;
+  /** Height of the floor of a cell; 0 without tiers. */
+  floorAt(x: number, z: number): number;
+  tunnelAt(x: number, z: number): TunnelCode;
+  /** Is the cell part of a cavern? */
+  cavernAt(x: number, z: number): boolean;
+  /** Set where floors are at different heights or there are tunnels. */
+  relief?: Relief;
   /** Segment standing on a grid edge, or undefined if the edge is open. */
   segmentAt(axis: Axis, line: number, along: number): WallSegment | undefined;
+  /** Pools let into the floor. */
+  water?: WaterMap;
+  slides?: Slide[];
   /** Set on multi-storey levels, where `segments` and the heights above don't apply. */
   stack?: StackRuntime;
 }
@@ -68,7 +84,9 @@ export function buildMazeLayout(
   config: LevelConfig,
   pillars: Pillar[],
   explicitDoors?: Map<string, string>,
-  ceilings?: CeilingMap
+  ceilings?: CeilingMap,
+  arches?: Set<string>,
+  relief?: Relief
 ): MazeLayout {
   const nx = maze.length;
   const nz = maze[0].length;
@@ -78,9 +96,9 @@ export function buildMazeLayout(
   const key = (axis: Axis, line: number, along: number) => `${axis}${line},${along}`;
 
   const visit = (x: number, z: number, direction: Direction) => {
-    const hasDoor = explicitDoors
-      ? explicitDoors.has(`${x},${z},${direction}`)
-      : random() < config.doorFrequency;
+    const place = `${x},${z},${direction}`;
+    let hasDoor = explicitDoors ? explicitDoors.has(place) : random() < config.doorFrequency;
+    if (relief) hasDoor = (hasDoor && !relief.doors.never.has(place)) || relief.doors.always.has(place);
     const isHalf =
       !hasDoor &&
       !explicitDoors &&
@@ -118,6 +136,15 @@ export function buildMazeLayout(
     }
   }
 
+  const openings = (keys: Iterable<string>, kind: "arch" | "tunnel") => {
+    for (const k of keys) {
+      const [line, along] = k.slice(1).split(",").map(Number);
+      segments.set(k, { axis: k[0] as Axis, line, along, kind });
+    }
+  };
+  openings(arches ?? [], "arch");
+  openings(relief?.mouths ?? [], "tunnel");
+
   const list = [...segments.values()];
   const doors = list
     .filter((s) => s.kind === "door")
@@ -134,18 +161,74 @@ export function buildMazeLayout(
       };
     });
 
+  const cell = (x: number, z: number) => Math.min(nx - 1, Math.max(0, x)) * nz + Math.min(nz - 1, Math.max(0, z));
+
   return {
     nx,
     nz,
     cellSize,
     wallHeight,
-    maxHeight: Math.max(wallHeight, ...(ceilings?.values() ?? [])),
-    ceilingAt: (x, z) => ceilings?.get(`${x},${z}`) ?? wallHeight,
+    maxHeight: Math.max(wallHeight, ...(relief?.ceilings ?? ceilings?.values() ?? [])),
+    ceilingAt: relief ? (x, z) => relief.ceilings[cell(x, z)] : (x, z) => ceilings?.get(`${x},${z}`) ?? wallHeight,
+    floorAt: (x, z) => relief?.floors[cell(x, z)] ?? 0,
+    tunnelAt: (x, z) => (relief && x >= 0 && z >= 0 && x < nx && z < nz ? relief.tunnels[cell(x, z)] : 0),
+    cavernAt: (x, z) => relief !== undefined && relief.hollow[cell(x, z)] === 1,
+    relief,
     segments: list,
     doors,
     pillars,
     segmentAt: (axis, line, along) => segments.get(key(axis, line, along)),
   };
+}
+
+/** Height of the floor on the higher side of a wall: what an opening in it stands on. */
+export function sillOf(layout: MazeLayout, { axis, line, along }: WallSegment): number {
+  if (!layout.relief) return 0;
+  return axis === "x"
+    ? Math.max(line > 0 ? layout.floorAt(line - 1, along) : 0, line < layout.nx ? layout.floorAt(line, along) : 0)
+    : Math.max(line > 0 ? layout.floorAt(along, line - 1) : 0, line < layout.nz ? layout.floorAt(along, line) : 0);
+}
+
+/** Is a player this wide too close to a drop upwards, with their feet at this height? */
+export function hitsLedge(layout: MazeLayout, x: number, z: number, feet: number, buffer: number): boolean {
+  const { cellSize: cs } = layout;
+  return [[0, 0], [buffer, 0], [-buffer, 0], [0, buffer], [0, -buffer]].some(([dx, dz]) => {
+    const [cx, cz] = [Math.floor((x + dx) / cs), Math.floor((z + dz) / cs)];
+    return layout.floorAt(cx, cz) > feet + 0.3 || layout.ceilingAt(cx, cz) < feet + 1.8;
+  });
+}
+
+/**
+ * Where a player this wide has to be to stand clear of any ledge higher than
+ * `height`. Whoever steps off one is still overlapping its face on the way down.
+ */
+export function clearOfLedges(layout: MazeLayout, x: number, z: number, height: number, buffer: number): [number, number] {
+  const { cellSize: cs } = layout;
+  const [cx, cz] = [Math.floor(x / cs), Math.floor(z / cs)];
+  const margin = buffer + 0.01; // hitsLedge has to agree that this is far enough
+  const [x0, z0] = [cx * cs, cz * cs];
+  if (layout.floorAt(cx - 1, cz) > height) x = Math.max(x, x0 + margin);
+  if (layout.floorAt(cx + 1, cz) > height) x = Math.min(x, x0 + cs - margin);
+  if (layout.floorAt(cx, cz - 1) > height) z = Math.max(z, z0 + margin);
+  if (layout.floorAt(cx, cz + 1) > height) z = Math.min(z, z0 + cs - margin);
+  return [x, z];
+}
+
+/** Is a player this wide up against the solid part of an archway or a tunnel mouth? */
+export function hitsArch(layout: MazeLayout, x: number, z: number, buffer: number): boolean {
+  const { cellSize: cs } = layout;
+  for (const axis of ["x", "z"] as const) {
+    const [across, s] = axis === "x" ? [x, z] : [z, x];
+    const line = Math.round(across / cs);
+    if (Math.abs(across - line * cs) >= buffer) continue;
+    const along = Math.floor(s / cs);
+    const kind = layout.segmentAt(axis, line, along)?.kind;
+    if (kind !== "arch" && kind !== "tunnel") continue;
+    // Inside the tunnel the walls themselves are enough, and wider than this at a bend
+    if (kind === "tunnel" && layout.tunnelAt(Math.floor(x / cs), Math.floor(z / cs))) continue;
+    if (Math.abs(s - (along + 0.5) * cs) > (kind === "arch" ? ARCH.radius : TUNNEL.half) - buffer) return true;
+  }
+  return false;
 }
 
 /**
@@ -169,17 +252,34 @@ export function raycastMaze(
   let tx = (dx > 0 ? cx + 1 - ox / cs : ox / cs - cx) * invX;
   let tz = (dz > 0 ? cz + 1 - oz / cs : oz / cs - cz) * invZ;
 
+  let entered = 0;
+
   while (cx >= 0 && cz >= 0 && cx < nx && cz < nz) {
     const crossX = tx < tz;
     const t = crossX ? tx : tz;
     const ty =
-      dy > 1e-6 ? (layout.ceilingAt(cx, cz) - oy) / dy : dy < -1e-6 ? -oy / dy : Infinity;
+      dy > 1e-6 ? (layout.ceilingAt(cx, cz) - oy) / dy : dy < -1e-6 ? (layout.floorAt(cx, cz) - oy) / dy : Infinity;
     const end = Math.min(ty, maxDistance);
+    const code = layout.tunnelAt(cx, cz);
+    if (code) {
+      for (let d = entered; d < Math.min(t, end); d += 0.12) {
+        if (Math.abs(tunnelOffset(code, cs, ox + dx * d - cx * cs, oz + dz * d - cz * cs)) > TUNNEL.half) return d;
+      }
+    }
     if (t >= end) return end;
+    entered = t;
     const segment = crossX
       ? layout.segmentAt("x", stepX > 0 ? cx + 1 : cx, cz)
       : layout.segmentAt("z", stepZ > 0 ? cz + 1 : cz, cx);
-    if (segment && (segment.kind !== "half" || oy + dy * t < h / 2)) return t;
+    if (segment) {
+      const y = oy + dy * t;
+      const s = crossX ? oz + dz * t - (cz + 0.5) * cs : ox + dx * t - (cx + 0.5) * cs;
+      const above = y - sillOf(layout, segment);
+      const open = segment.kind === "half" ? above >= h / 2
+        : segment.kind === "arch" ? inArch(s, above)
+        : segment.kind === "tunnel" && Math.abs(s) < TUNNEL.half && above < TUNNEL.height;
+      if (!open) return t;
+    }
     if (crossX) {
       cx += stepX;
       tx += invX;
@@ -188,7 +288,7 @@ export function raycastMaze(
       tz += invZ;
     }
     // The drop where a tall room meets a low corridor
-    if (oy + dy * t > layout.ceilingAt(cx, cz)) return t;
+    if (oy + dy * t > layout.ceilingAt(cx, cz) || oy + dy * t < layout.floorAt(cx, cz)) return t;
   }
   return maxDistance;
 }
