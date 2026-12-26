@@ -265,3 +265,43 @@ it was still there. the corridor. exactly where I'd left it.
 I was a little disappointed. I'm writing that down because it's true.
 
 tomorrow I'm going to keep going straight.
+
+---
+
+## entry 12
+
+I kept going straight. it turned into stairs.
+
+I'm not going to write much about the house. it had more floors than it should have, and I counted them more than once, and I'd rather not put the number on paper. what I want to write down is that somewhere in it I could hear water. not a drip. a room's worth. I thought somebody had left a tap on, and I went to turn it off.
+
+it's tile. all of it, the walls and the floor and the ceiling, small and square and nearly white. it's bright, and there are no lamps on the ceiling to be bright. in some of the pools the light comes up from underneath and moves around on the walls. it's the first place in here where I've forgotten I was holding a flashlight.
+
+there are no towels. there's no bench, no clock, no sign telling you not to run. somebody put in ladders. so somebody thought about a person getting out.
+
+the water was moving when I got there. I stood still for a long time to see if it would settle. it didn't. I hadn't touched it.
+
+the floor is at three heights. you can step down from one to the next and you can't get back up. I read that in the file before I tried it, and I tried it anyway. there's a part of the code whose whole job is to check that wherever you end up, there's a door you can walk to. it's called `guaranteeDoors`. I've been in here a long time and I think that's the kindest thing I've found.
+
+I stepped off slowly. that was the mistake.
+
+I landed with my side in the wall. not against it. in it. I tried forward, and I tried back, and I tried both ways sideways, and it said no to all four. I could see the room. the water was right there, still going. the maze had looked at me and decided I was somewhere a person can't be, and so nothing I asked for after that was possible, including leaving.
+
+.
+
+.
+
+I got it to let go. it's a few lines. when you fall now, the ledge moves you over, just far enough to be standing somewhere. if you're wearing the headset it waits until it's dark to do it. I sent someone off every edge I could find, in three different mazes, thousands of times, and asked each of them to walk away. all of them could.
+
+I haven't gone back to do it myself. I notice I keep not doing it.
+
+further down it stops being rooms. there are two caverns. they fold the way rock folds, and there are stalactites, and every fold is tiled. I put the light on one and followed the grout lines all the way to the tip. I've been trying to work out which came first. either somebody found a cave and tiled it, or somebody had a great deal of tile and it did this by itself.
+
+there are slides. yellow, red, blue. they're the only colours down there. they start at openings high up in the walls and they end over water that is nine metres deep in places. once you sit down you can't stop and you can't steer. all you can do is look around. I went down one and came up and floated there, and I realised I hadn't been afraid the whole way down, because there hadn't been anything to decide.
+
+I tried to draw it. I turned past the blank page and started with the first pool, and I got the edge right, and the steps. then I had to draw the water, and I didn't know how you put down on paper something that won't hold still. every map I've made in here was wrong by the next day. this one was wrong while I was drawing it.
+
+the page is wavy now. the bottom corner, about the size of a hand. I had the notebook on the desk the entire time.
+
+I never found the tap. I don't think it's a leak any more. I think that's just what it sounds like when it's running.
+
+I can hear it from here.
