@@ -4,7 +4,7 @@ import { Vector3, Euler, Quaternion, Raycaster, Vector2, type Group } from "thre
 import { XROrigin, useXR, useXRInputSourceState } from "@react-three/xr";
 import { type MazeCell } from "../utils/mazeGenerator";
 import { type Pillar } from "../utils/openPlan";
-import { hitsArch, hitsLedge, type DoorPlacement, type MazeLayout } from "../render/mazeLayout";
+import { clearOfLedges, hitsArch, hitsLedge, type DoorPlacement, type MazeLayout } from "../render/mazeLayout";
 import { keepInTunnel } from "../utils/tunnels";
 import { slideAt, slideFrom, slideNear, type Slide } from "../utils/slides";
 import { WATER_DROP } from "../utils/pools";
@@ -40,6 +40,7 @@ const FALL = { after: 3.2, over: 1.3 };
 const XR_FALL = { after: 0.15, over: 0.35 };
 const GRAVITY = 9.8;
 const BODY = 0.3; // how close the player can get to a wall
+const SHOVE_SPEED = 3; // m/s, away from the face of a ledge just stepped off
 // Down a waterslide: how much of gravity gets through, and what the water takes back
 const RIDE = { start: 2.2, slip: 0.75, drag: 0.021, eye: 0.85, settle: 0.7 };
 const WORLD_UP = new Vector3(0, 1, 0);
@@ -478,6 +479,15 @@ export function FirstPersonController({
     return false;
   };
 
+  // Having gone over a ledge, get clear of its face. Left overlapping it, the player
+  // would be inside a wall at the bottom, with every way out of it blocked.
+  const shove = (x: number, z: number, most: number): [number, number] => {
+    const height = falling.current > 0 ? feet.current : feet.current + 0.3;
+    const [tx, tz] = clearOfLedges(layout, x, z, height, BODY);
+    const step = (by: number) => Math.max(-most, Math.min(most, by));
+    return [x + step(tx - x), z + step(tz - z)];
+  };
+
   // Down the steps into a pool, or off the edge of it, and out again. Returns how
   // far the view drops, with a slow swell once there's nothing to stand on.
   const wade = (x: number, z: number, delta: number): number => {
@@ -666,6 +676,12 @@ export function FirstPersonController({
         falling.current = 0;
         fade.current = 1;
       } else fade.current = Math.max(0, fade.current - delta / 0.5);
+      // All at once, while it's dark
+      const [sx, sz] = shove(headWorld.x, headWorld.z, Infinity);
+      origin.position.x += sx - headWorld.x;
+      origin.position.z += sz - headWorld.z;
+      headWorld.x = sx;
+      headWorld.z = sz;
       currentPosition.current.y = feet.current + EYE_HEIGHT;
       origin.position.y = feet.current;
       origin.updateMatrixWorld();
@@ -854,6 +870,7 @@ export function FirstPersonController({
       const { current: p } = currentPosition;
       [p.x, p.z] = bend(p.x, p.z);
       drop(p.x, p.z, delta);
+      [p.x, p.z] = shove(p.x, p.z, SHOVE_SPEED * delta);
       p.y = feet.current + EYE_HEIGHT;
     }
 

@@ -198,6 +198,22 @@ export function hitsLedge(layout: MazeLayout, x: number, z: number, feet: number
   });
 }
 
+/**
+ * Where a player this wide has to be to stand clear of any ledge higher than
+ * `height`. Whoever steps off one is still overlapping its face on the way down.
+ */
+export function clearOfLedges(layout: MazeLayout, x: number, z: number, height: number, buffer: number): [number, number] {
+  const { cellSize: cs } = layout;
+  const [cx, cz] = [Math.floor(x / cs), Math.floor(z / cs)];
+  const margin = buffer + 0.01; // hitsLedge has to agree that this is far enough
+  const [x0, z0] = [cx * cs, cz * cs];
+  if (layout.floorAt(cx - 1, cz) > height) x = Math.max(x, x0 + margin);
+  if (layout.floorAt(cx + 1, cz) > height) x = Math.min(x, x0 + cs - margin);
+  if (layout.floorAt(cx, cz - 1) > height) z = Math.max(z, z0 + margin);
+  if (layout.floorAt(cx, cz + 1) > height) z = Math.min(z, z0 + cs - margin);
+  return [x, z];
+}
+
 /** Is a player this wide up against the solid part of an archway or a tunnel mouth? */
 export function hitsArch(layout: MazeLayout, x: number, z: number, buffer: number): boolean {
   const { cellSize: cs } = layout;
