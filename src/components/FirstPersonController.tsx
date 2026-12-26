@@ -5,6 +5,7 @@ import { XROrigin, useXR, useXRInputSourceState } from "@react-three/xr";
 import { type MazeCell } from "../utils/mazeGenerator";
 import { type Pillar } from "../utils/openPlan";
 import { clearOfLedges, hitsArch, hitsLedge, type DoorPlacement, type MazeLayout } from "../render/mazeLayout";
+import { hitsPartition } from "../utils/restless";
 import { keepInTunnel } from "../utils/tunnels";
 import { slideAt, slideFrom, slideNear, type Slide } from "../utils/slides";
 import { WATER_DROP } from "../utils/pools";
@@ -296,6 +297,7 @@ export function FirstPersonController({
     if (cell.walls.west && localX < buffer) return true;
     if (cell.walls.east && localX > cellSize - buffer) return true;
 
+    if (layout.restless && hitsPartition(layout.restless, cellSize, newPosition.x, newPosition.z, buffer)) return true;
     if (layout.relief && hitsLedge(layout, newPosition.x, newPosition.z, feet.current, buffer)) return true;
     // The end of a slide hangs low over the water. Anyone already under it can leave.
     if (layout.slides) {

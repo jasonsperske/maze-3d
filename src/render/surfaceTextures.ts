@@ -368,6 +368,45 @@ const MATERIALS: Record<SurfaceMaterialName, string> = {
       return s;
     }`,
 
+  // Somebody's lawn, seen by porch light.
+  grass: /* glsl */ `
+    Surface surface(vec2 uv) {
+      Surface s;
+      float loops = floor(uTile * 26.0);
+      float blades = 0.0, tone = 0.0;
+      for (int i = 0; i < 3; i++) {
+        float k = float(i);
+        // Each layer leans its own way; whole shears keep it tiling
+        vec2 p = vec2(uv.x + uv.y * (k - 1.0), uv.y) * vec2(loops * 3.0, loops) + k * 7.0;
+        float blade = noise(p, vec2(loops * 3.0, loops));
+        if (blade > blades) { blades = blade; tone = hash(vec2(k, 3.0)) + noise(p * 0.5, vec2(loops * 1.5, loops * 0.5)); }
+      }
+      float patches = fbm(uv + 0.2, 4.0);
+      float bare = smoothstep(0.62, 0.74, fbm(uv + 0.6, 6.0)) * uWear;
+      s.color = mix(uC0, uC1, clamp(tone * 0.5 + patches * 0.7 - 0.25, 0.0, 1.0)) * (0.25 + 0.95 * blades * blades);
+      s.color = mix(s.color, uC2 * (0.6 + 0.5 * fbm(uv, 40.0)), bare);
+      s.height = blades * 0.012 * (1.0 - bare) + patches * 0.02;
+      s.rough = 0.95;
+      return s;
+    }`,
+
+  // A page out of an exercise book: ruled in blue, and put down on something wet once.
+  paper: /* glsl */ `
+    Surface surface(vec2 uv) {
+      Surface s;
+      float fibre = fbm(uv, vec2(60.0, 90.0));
+      s.color = uC0 * (0.955 + 0.05 * fibre + 0.03 * fbm(uv + 0.4, 5.0));
+      vec2 f = fract(uv * uCells);
+      vec2 e = min(f, 1.0 - f) * uTile / uCells;
+      float rule = 1.0 - smoothstep(0.003, 0.007, min(e.x, e.y));
+      s.color = mix(s.color, uC1, rule * (0.45 + 0.25 * fibre));
+      float damp = stain(uv + 0.15, 2.0, 0.66 - uWear * 0.12);
+      s.color = mix(s.color, s.color * uC2, damp * uWear);
+      s.height = 0.0;
+      s.rough = 1.0;
+      return s;
+    }`,
+
   concrete: /* glsl */ `
     Surface surface(vec2 uv) {
       Surface s;
@@ -528,6 +567,8 @@ const DEFAULT_CELLS: Record<SurfaceMaterialName, [number, number]> = {
   concrete: [1, 1],
   slate: [1, 1],
   popcorn: [1, 1],
+  grass: [1, 1],
+  paper: [12, 12],
 };
 
 export interface SurfaceTextures {

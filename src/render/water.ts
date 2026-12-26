@@ -12,7 +12,7 @@ export interface WaterTextures {
   dispose(): void;
 }
 
-export function makeWaterTextures(water: WaterMap | undefined, tint: string): WaterTextures | null {
+export function makeWaterTextures(water: WaterMap | undefined, tint: string, murk = 1): WaterTextures | null {
   if (!water) return null;
   const { nx, nz } = water;
   const data = new Float32Array(nx * nz * 2);
@@ -33,6 +33,7 @@ export function makeWaterTextures(water: WaterMap | undefined, tint: string): Wa
       uWaterGlow: { value: glow },
       uCaustic: { value: caustic },
       uWaterTint: { value: new THREE.Color(tint) },
+      uMurk: { value: murk },
       uWaterAlbedo: { value: WATER_ALBEDO },
       uLampLight: { value: LAMP_LIGHT },
       uSquare: { value: water.square },
@@ -116,6 +117,7 @@ export const CAUSTIC_GLSL = /* glsl */ `
 export const WATER_GLSL = /* glsl */ `
   uniform highp sampler2D uWater;
   uniform vec3 uWaterTint;
+  uniform float uMurk;
   uniform float uWade;
 
   vec3 waterNormal(vec3 p) {
@@ -205,7 +207,7 @@ export const WATER_GLSL = /* glsl */ `
     color *= 0.82 + web * 1.5 * focus;
     // Light goes down through the water and comes back up through it
     float path = t + under;
-    vec3 through = exp(-(1.0 - uWaterTint) * path * 0.42);
+    vec3 through = exp(-(1.0 - uWaterTint) * path * 0.42 * uMurk);
     glow = vec3(0.0);
     if (lamps) {
       // Round fittings in the sides, one to a cell, and the haze of light they make
@@ -215,6 +217,6 @@ export const WATER_GLSL = /* glsl */ `
       glow += uWaterTint * uWaterTint * vec3(0.30, 0.42, 0.44) * (1.0 - exp(-path * 0.35)) * mix(1.0, 0.3, smoothstep(3.0, 15.0, path));
     }
     vec3 scattered = uWaterTint * vec3(0.30, 0.40, 0.46);
-    return mix(scattered * exp(-under * 0.3), color, through);
+    return mix(scattered * exp(-under * 0.3 * uMurk), color, through);
   }
 `;

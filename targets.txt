@@ -6,3 +6,13 @@
 5/staufs-house
 6/house
 7/poolrooms
+8/level-c
+9/cistern
+10/ward-6
+11/archive
+12/hotel
+13/atrium
+14/second-bell
+15/outside
+16/office
+17/page
