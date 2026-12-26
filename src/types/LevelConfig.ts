@@ -99,7 +99,9 @@ export type SurfaceMaterialName =
   | "concrete"
   | "slate"
   | "ceramic"
-  | "popcorn";
+  | "popcorn"
+  | "grass"
+  | "paper";
 
 export type SurfaceTextureSpec = {
   type: "surface";
@@ -143,6 +145,7 @@ export type LightStyle =
   | "explorer"
   | "wall-sconce"
   | "flush-mount"
+  | "porch" // a lamp beside every door, and nowhere else
   | "none"; // no fixtures at all: whatever light there is, you brought
 
 // Open-plan post-processing applied after maze generation: carve large
@@ -183,6 +186,7 @@ export interface PoolsConfig {
                             // several times likelier where the ceiling lights are out
   floods?: number;          // ankle-deep stretches with walls standing in them, default 6
   color?: string;           // what the water does to white light, default "#74e0e0"
+  murk?: number;            // how quickly it does it, default 1; at 6 you can't see your feet
 }
 
 // Parts of the maze a storey or two further down than others, overlooked from
@@ -233,6 +237,22 @@ export interface LayersConfig {
   darkSize?: [number, number]; // size range of those pockets, in cells, default [6, 12]
   furniture?: number;          // 0–1 chance a cell with a free wall is furnished, default 0.3
   woodColor?: string;          // banisters, caps and furniture, default honey oak
+}
+
+// Partitions that aren't where you left them. A share of the walls, and of the gaps
+// between them, trade places whenever nobody is looking that way. Never near the
+// player, and never so that part of the maze is cut off. Not with `tiers`,
+// `chambers` or `layers`.
+export interface RestlessConfig {
+  share: number;  // 0–1 how many edges of the grid can change
+  every?: number; // seconds between one move and the next, default 4
+}
+
+// An electric bell. After it the lights go out one corridor at a time, the
+// furthest from the player first, and some time later all come back at once.
+export interface BellConfig {
+  every?: number; // seconds from one bell to the next, default 120
+  dark?: number;  // how long it stays dark, in seconds, default 25
 }
 
 export interface LevelConfig {
@@ -349,6 +369,30 @@ export interface LevelConfig {
   // Framed pictures hung on wall faces. `frequency` is the 0–1 probability
   // per face of each full-height plain wall (doors and half-walls are skipped).
   pictures?: { frequency: number; frameColor?: string };
+
+  // 0–1 chance that a plain wall is lined with lockers, or has a closed shop in it.
+  lockers?: number;
+  lockerColors?: string[];
+  shops?: number;
+  signColors?: string[];
+
+  // Brass numbers on every door. They are not in order.
+  doorNumbers?: boolean;
+
+  // Walls that move (see RestlessConfig).
+  restless?: RestlessConfig;
+
+  // A bell, and what the lights do after it (see BellConfig).
+  bell?: BellConfig;
+
+  // Open to the night instead of having a ceiling. Every wall without a door in it
+  // is a fence half of `wallHeight` tall. Not with `layers`, `tiers` or `chambers`.
+  sky?: { color: string };
+
+  // Drawn rather than built: no light or shade, and every edge in ink. `corrections`
+  // is the 0–1 share of open edges with a crossed-out wall across them, which is
+  // only a drawing of one. Not with `layers`, `tiers`, `chambers` or `openPlan` columns.
+  ink?: { corrections?: number };
 
   // Post-processing shader applied over the whole canvas, e.g. "vhs"
   shader?: string;

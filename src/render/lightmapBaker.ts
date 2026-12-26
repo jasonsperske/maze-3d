@@ -177,6 +177,10 @@ const DECODE_GLSL = /* glsl */ `
         bare = bare && abs(cellInfo(edge).r - cellInfo(edge - (xWall ? ivec2(1, 0) : ivec2(0, 1))).r) < 1e-4;
       #endif
     #endif
+    #ifdef HAS_RESTLESS
+      // There may not be a wall here now, but there will be
+      bare = false;
+    #endif
     if (bare) return false;
 
     float offset = 0.105;
@@ -585,6 +589,7 @@ export class LightmapBaker {
 
     const defines: Record<string, string> = {};
     if (layout.pillars.length) defines.HAS_PILLARS = "";
+    if (layout.restless) defines.HAS_RESTLESS = "";
     if (layout.maxHeight > layout.wallHeight) defines.HAS_CHAMBERS = "";
     if (layout.stack) Object.assign(defines, STACK_DEFINES);
     if (water) Object.assign(defines, { HAS_WATER: "", LAMPS });

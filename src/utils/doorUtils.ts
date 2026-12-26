@@ -9,6 +9,23 @@ export interface DoorEntry {
   dest_url: string;
 }
 
+/** What it says on a door. The same from either side, and no help at all in finding it. */
+export function doorNumber(seed: number, axis: 'x' | 'z', line: number, along: number): number {
+  let h = (seed ^ (line * 73856093) ^ (along * 19349663) ^ (axis === 'x' ? 0x5bd1e995 : 0)) >>> 0;
+  h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d) >>> 0;
+  h = Math.imul(h ^ (h >>> 12), 0x297a2d39) >>> 0;
+  h = (h ^ (h >>> 15)) >>> 0;
+  return (1 + (h % 9)) * 100 + 1 + ((h >>> 8) % 48);
+}
+
+/** The number on a listed door. */
+export function numberOf(seed: number, { cell, direction }: Pick<DoorEntry, 'cell' | 'direction'>): number {
+  const { x, z } = cell;
+  return direction === 'east' || direction === 'west'
+    ? doorNumber(seed, 'x', direction === 'east' ? x + 1 : x, z)
+    : doorNumber(seed, 'z', direction === 'south' ? z + 1 : z, x);
+}
+
 function makeSeededRandom(seed: number): () => number {
   const mask = 0xffffffff;
   let m_z = (36969 * (seed & 65535) + (seed >> 16)) & mask;

@@ -10,13 +10,13 @@ import { RightControllerFlashlight, RightHandFlashlight } from "./HandFlashlight
 import { FlashlightContext } from "../hooks/useFlashlight";
 import { buildMazeLayout } from "../render/mazeLayout";
 import { makeSeededRandom } from "../utils/seededRandom";
-import { storeMazeData, listMazeDoors } from "../utils/doorUtils";
+import { storeMazeData, listMazeDoors, numberOf } from "../utils/doorUtils";
 import { apiDoorCollision } from "../handlers/apiDoorCollision";
 import { type DoorCollisionContext } from "../handlers/types";
 import { type LevelConfig } from "../types/LevelConfig";
 import { PostEffects } from "../shaders/PostEffects";
 import { type ParsedMap, directionToRotationY } from "../utils/asciiMapParser";
-import { placeLights, type LightFixture } from "../utils/lightPlacement";
+import { placeLights, placePorchLights, type LightFixture } from "../utils/lightPlacement";
 import { carveChambers, thinColumns } from "../utils/chambers";
 import { generateStack } from "../utils/stackGenerator";
 import { buildStackLayout, listStackDoors, printStorey, stackEntrance, stackFixtures } from "../render/stackLayout";
@@ -24,6 +24,7 @@ import { openArches } from "../utils/arches";
 import { makePools } from "../utils/pools";
 import { makeSlides } from "../utils/slides";
 import { carveRelief, darkness, guaranteeDoors } from "../utils/relief";
+import { loosenWalls } from "../utils/restless";
 import { applyOpenPlan, type Pillar } from "../utils/openPlan";
 
 interface MazeGameProps {
@@ -77,7 +78,7 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
   // Adding a light recompiles every material, so once it's in the scene it stays
   const flashlightUsed = useRef(false);
   if (flashlightIntensity > 0) flashlightUsed.current = true;
-  const hasDarkCorners = config.layers ? config.layers.darkCorners !== 0 : Boolean(config.darkness || config.tunnels);
+  const hasDarkCorners = config.layers ? config.layers.darkCorners !== 0 : Boolean(config.darkness || config.tunnels || config.bell);
 
   const [vrSupported, setVrSupported] = useState(false);
 
@@ -211,7 +212,7 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
     [seed, mapData, config]
   );
 
-  const { maze, pillars, chambers, relief, arches, start } = useMemo(() => {
+  const { maze, pillars, chambers, relief, arches, restless, start } = useMemo(() => {
     if (mapData) return { maze: mapData.grid, pillars: [] as Pillar[] };
 
     const generator = new MazeGenerator(...(config.size ?? MAZE_SIZE), seed);
@@ -251,7 +252,12 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
     const arches = config.arches ? openArches(grid, seed ^ 0xa5c4, config.arches, relief) : undefined;
     if (relief) guaranteeDoors(grid, relief, seed ^ 0xd00d, arches);
 
-    return { maze: grid, pillars, chambers, relief, arches, start };
+    // Last, so that everything else about the level is what it would have been anyway
+    const restless = config.restless && !relief && !chambers
+      ? loosenWalls(grid, seed ^ 0x4e57, config.restless, cellSize)
+      : undefined;
+
+    return { maze: grid, pillars, chambers, relief, arches, restless, start };
   }, [seed, mapData, config, wallHeight]);
 
   const [playerPosition, setPlayerPosition] = useState(initialPosition);
@@ -371,7 +377,9 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
   // tracking behind the post effects.
   const lightFixtures = useMemo(
     () =>
-      stack ? stackFixtures(stack) : placeLights(
+      stack ? stackFixtures(stack) : config.lightStyle === "porch" ? placePorchLights(
+        doorList, seed, config.flickerFrequency, config.deadLightFrequency
+      ) : placeLights(
         maze,
         cellSize,
         wallHeight,
@@ -396,7 +404,7 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
         .filter((f) => !relief?.tunnels[f.cell.x * maze[0].length + f.cell.z]),
     [
       stack, maze, cellSize, wallHeight, seed, config.lightStyle, config.lightSpacing, config.lightGrid,
-      config.flickerFrequency, config.deadLightFrequency, mapData, chambers, relief, dark,
+      config.flickerFrequency, config.deadLightFrequency, mapData, chambers, relief, dark, doorList,
     ]
   );
 
@@ -406,9 +414,10 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
       const layout = buildMazeLayout(maze, cellSize, wallHeight, seed, config, pillars, mapData?.doors, chambers?.ceilings, arches, relief);
       if (config.pools && start) layout.water = makePools(layout, seed ^ 0x9001, config.pools, chambers?.rooms ?? [], start, dark);
       if (config.slides && chambers) layout.slides = makeSlides(layout, seed ^ 0x51de, config.slides, chambers.rooms);
+      layout.restless = restless;
       return layout;
     },
-    [stack, maze, cellSize, wallHeight, seed, config, pillars, mapData, chambers, relief, arches, start, dark]
+    [stack, maze, cellSize, wallHeight, seed, config, pillars, mapData, chambers, relief, arches, restless, start, dark]
   );
 
   const flashlight = useMemo(
@@ -555,10 +564,11 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
       game_door_id: d.id,
       label: `${d.direction} wall, cell (${d.cell.x}, ${d.cell.z})`,
       dest_url: d.dest_url,
+      ...(config.doorNumbers && !stack ? { number: numberOf(seed, d) } : {}),
     }));
     console.table(result);
     return result;
-  }, [doorList]);
+  }, [doorList, config.doorNumbers, seed, stack]);
 
   useEffect(() => {
     (window as any).secretToEverybody = () => printMazeASCII(maze);
@@ -645,11 +655,11 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
           position: "absolute",
           top: "20px",
           left: "20px",
-          color: "white",
+          color: config.ink ? "#2a2c36" : "white",
           fontFamily: "Arial, sans-serif",
           fontSize: "14px",
           zIndex: 100,
-          textShadow: "0 1px 4px rgba(0, 0, 0, 0.8)",
+          textShadow: config.ink ? "none" : "0 1px 4px rgba(0, 0, 0, 0.8)",
           opacity: isPlaying ? 0 : 0.85,
           transition: "opacity 0.6s",
         }}

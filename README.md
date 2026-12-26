@@ -148,7 +148,7 @@ Navigate to `/level/<name>` — for example `/level/1` loads `public/static/leve
 | `halfHeightFrequency` | 0–1 | `0.3` | Fraction of eligible (non-door) walls that become half-height partitions |
 | `widerRooms` | boolean | `false` | When true, some internal walls are removed after maze generation to create larger open areas |
 | `widerRoomFrequency` | 0–1 | `0.2` | Probability that each internal wall is removed when `widerRooms` is enabled |
-| `lightStyle` | string | — | Fixture type; `"none"` leaves the flashlight as the only light |
+| `lightStyle` | string | — | Fixture type; `"porch"` is only beside doors, `"none"` leaves the flashlight as the only light |
 | `flashlightSpill` | number | `0` | Light scattered around the beam, enough to see the few metres around you |
 | `chambers` | list | — | Tall rooms: `{ "count": 2, "size": [8, 11], "height": 32 }`, size in cells, height in metres. List the biggest first. Unlit unless `"lit": true`. `"cavern": true` makes it one of the caverns below |
 | `arches` | 0–1 | `0` | Chance that a wall left standing is opened into an archway |
@@ -300,6 +300,28 @@ Leave the matching `*Color` at `#ffffff` or it will tint the material. A floor
 with `floorRoughness` below `0.75` also picks up reflections. The older `noise`,
 `layered-noise`, `grid` and `image` specs still work.
 
+### Levels that do something
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `lockers` / `shops` | 0–1 | `0` | Chance that a plain wall is lined with lockers, or has a closed shop in it |
+| `lockerColors` / `signColors` | list of CSS colors | — | What they are painted. Some of the signs are lit |
+| `doorNumbers` | boolean | `false` | Brass numbers on the doors. `letMeOutOfHere()` lists them |
+| `restless` | object | — | `{ "share": 0.3, "every": 2.5 }` — walls that move, see below |
+| `bell` | object | — | `{ "every": 75, "dark": 25 }` — seconds from one bell to the next, and how long the lights stay out. The bell is silent until the page has been clicked on |
+| `sky` | object | — | `{ "color": "#101a30" }` — night instead of a ceiling. Walls become fences half of `wallHeight` tall, except where there is a door |
+| `ink` | object | — | `{ "corrections": 0.06 }` — drawn instead of lit. The corrections are walls that have been crossed out, and you can walk through them |
+
+`"lightStyle": "porch"` puts a lamp beside every door and nowhere else, and `pools`
+takes a `murk`: at `1` the water is clear, at `7` you can't see your feet.
+
+With `restless`, a `share` of the edges of the grid can change, a few of them `every`
+so many seconds. Nothing moves in view or within three metres of you, and nothing
+moves if it would cut part of the maze off. The map that `secretToEverybody()`
+prints leaves these walls out, because it would be wrong by the time you read it.
+
+`restless`, `sky` and `ink` don't work together with `layers`, `tiers` or `chambers`.
+
 ### Bundled examples
 
 | Level | URL | Description |
@@ -312,6 +334,16 @@ with `floorRoughness` below `0.75` also picks up reflections. The older `noise`,
 | `5` | `/level/5/staufs-house` | Stauf's House — green damask, floorboards, pendant lamps, pictures |
 | `6` | `/level/6/house` | A house somebody kept adding floors to — carpeted stairs, honey oak banisters, popcorn ceilings, and pits with more house at the bottom |
 | `7` | `/level/7/poolrooms` | The poolrooms — white tile, arches, daylight from nowhere, deep water, unlit tunnels, ledges that only go one way, and waterslides down into caverns |
+| `8` | `/level/8/level-c` | A car park — low concrete, fat columns, half the tubes dead, and decks you can drop between but not climb. No cars |
+| `9` | `/level/9/cistern` | A cistern — brick arches over black water, and no light but yours |
+| `10` | `/level/10/ward-6` | A ward at three in the morning — tile, long corridors, and a light on behind every door |
+| `11` | `/level/11/archive` | An archive — nearly every wall stops at your chest, so you can see all of it and not how to cross it |
+| `12` | `/level/12/hotel` | A hotel — the same corridor again, with numbers on the doors that don't go in order |
+| `13` | `/level/13/atrium` | A mall — closed shops around an atrium, with the skylights still on |
+| `14` | `/level/14/second-bell` | A school — lockers, and a bell. After it the lights go out towards you |
+| `15` | `/level/15/outside` | Outside — grass, fences, porch lights. Look at the stars for a while |
+| `16` | `/level/16/office` | An office — the walls you aren't looking at aren't where you left them |
+| `17` | `/level/17/page` | The notebook — ink on paper, and some of the walls have been corrected |
 
 ## Architecture
 

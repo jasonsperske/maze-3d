@@ -42,7 +42,8 @@ export function Maze3D({ layout, fixtures, seed, config }: Maze3DProps) {
   return (
     <>
       <primitive object={world.group} dispose={null} />
-      <Dust layout={layout} uniforms={world.uniforms} />
+      {/* Not on paper, and not where it would go on glowing after the bell */}
+      {!config.ink && !config.bell && <Dust layout={layout} uniforms={world.uniforms} />}
     </>
   );
 }

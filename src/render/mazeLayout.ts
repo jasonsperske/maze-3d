@@ -6,6 +6,7 @@ import { type CeilingMap } from "../utils/chambers";
 import { type Relief } from "../utils/relief";
 import { TUNNEL, tunnelOffset, type TunnelCode } from "../utils/tunnels";
 import { type Slide } from "../utils/slides";
+import { type Restless } from "../utils/restless";
 import { type WaterMap } from "../utils/pools";
 import { makeSeededRandom } from "../utils/seededRandom";
 import { type StackRuntime } from "./stackLayout";
@@ -61,6 +62,10 @@ export interface MazeLayout {
   /** Pools let into the floor. */
   water?: WaterMap;
   slides?: Slide[];
+  /** Partitions that come and go. Not among `segments`. */
+  restless?: Restless;
+  /** There is no ceiling: `ceilingAt` is only how high things are built. */
+  sky?: boolean;
   /** Set on multi-storey levels, where `segments` and the heights above don't apply. */
   stack?: StackRuntime;
 }
@@ -102,8 +107,7 @@ export function buildMazeLayout(
     const isHalf =
       !hasDoor &&
       !explicitDoors &&
-      config.halfHeightPartitions &&
-      halfRandom() < config.halfHeightFrequency;
+      ((config.halfHeightPartitions && halfRandom() < config.halfHeightFrequency) || config.sky !== undefined);
 
     const axis: Axis = direction === "east" || direction === "west" ? "x" : "z";
     const line =
@@ -122,7 +126,7 @@ export function buildMazeLayout(
       axis,
       line,
       along,
-      kind: hasDoor ? "door" : isHalf && !isShell ? "half" : "full",
+      kind: hasDoor ? "door" : isHalf && (!isShell || config.sky) ? "half" : "full",
     });
   };
 
@@ -174,6 +178,7 @@ export function buildMazeLayout(
     tunnelAt: (x, z) => (relief && x >= 0 && z >= 0 && x < nx && z < nz ? relief.tunnels[cell(x, z)] : 0),
     cavernAt: (x, z) => relief !== undefined && relief.hollow[cell(x, z)] === 1,
     relief,
+    sky: config.sky !== undefined,
     segments: list,
     doors,
     pillars,
@@ -258,7 +263,7 @@ export function raycastMaze(
     const crossX = tx < tz;
     const t = crossX ? tx : tz;
     const ty =
-      dy > 1e-6 ? (layout.ceilingAt(cx, cz) - oy) / dy : dy < -1e-6 ? (layout.floorAt(cx, cz) - oy) / dy : Infinity;
+      dy > 1e-6 ? (layout.sky ? Infinity : (layout.ceilingAt(cx, cz) - oy) / dy) : dy < -1e-6 ? (layout.floorAt(cx, cz) - oy) / dy : Infinity;
     const end = Math.min(ty, maxDistance);
     const code = layout.tunnelAt(cx, cz);
     if (code) {
@@ -288,7 +293,7 @@ export function raycastMaze(
       tz += invZ;
     }
     // The drop where a tall room meets a low corridor
-    if (oy + dy * t > layout.ceilingAt(cx, cz) || oy + dy * t < layout.floorAt(cx, cz)) return t;
+    if ((!layout.sky && oy + dy * t > layout.ceilingAt(cx, cz)) || oy + dy * t < layout.floorAt(cx, cz)) return t;
   }
   return maxDistance;
 }

@@ -10,6 +10,9 @@ import { addSlide } from "./slideGeometry";
 import { GeometryBuffer, type PropStyle } from "./geometryBuffer";
 import { HALF_THICKNESS, addDoor, addPicture, doorStyles, style } from "./wallDecor";
 import { addFixture } from "./fixtures";
+import { addDoorNumber, addLockers, addShop } from "./fronts";
+import { drawCorrections, drawWalls } from "./ink";
+import { doorNumber } from "../utils/doorUtils";
 import { type LightmapAtlas } from "./lightmapAtlas";
 import { sillOf, type MazeLayout, type WallSegment } from "./mazeLayout";
 
@@ -23,11 +26,13 @@ export interface MazeGeometry {
   props: THREE.BufferGeometry[];
   pictures: THREE.BufferGeometry | null;
   floor: THREE.BufferGeometry;
-  ceiling: THREE.BufferGeometry;
+  ceiling: THREE.BufferGeometry | null;
   water: THREE.BufferGeometry | null;
   /** The folded walls and ceiling of each cavern. */
   caverns: THREE.BufferGeometry[];
   /** Waterslides, and the water on them. */
+  /** One for each of the layout's restless sites, in the same order. */
+  partitions: THREE.BufferGeometry[];
   slides: Array<{ shell: THREE.BufferGeometry; flow: THREE.BufferGeometry }>;
 }
 
@@ -66,6 +71,7 @@ export function buildMazeGeometry(
   const pictureRandom = makeSeededRandom(seed ^ 0x91c7);
   const doorRandom = makeSeededRandom(seed ^ 0xd004);
   const carvingRandom = makeSeededRandom(seed ^ 0xca54);
+  const frontRandom = makeSeededRandom(seed ^ 0xf407);
 
   // Lowest floor of the cells around a junction
   const lowest = (line: number, j: number, axis: "x" | "z") => {
@@ -126,7 +132,7 @@ export function buildMazeGeometry(
 
     const isDoor = segment.kind === "door";
     const doorHalf = cs * 0.1;
-    const doorTop = h * 0.8;
+    const doorTop = config.sky ? 2.1 : h * 0.8;
     const glowRoll = doorRandom();
     const hingeRoll = doorRandom();
 
@@ -182,12 +188,25 @@ export function buildMazeGeometry(
         }
       }
 
-      if (isDoor) {
+      if (isDoor && !config.ink) {
+        if (config.doorNumbers) {
+          addDoorNumber(props, local, { axis, plane, side, mid, floor: ground }, doorNumber(seed, axis, line, along));
+        }
         addDoor(props, local, { axis, plane, side, mid, doorHalf, doorTop, hingeRoll, glowRoll, floor: ground }, doorLook);
       }
 
       if (segment.kind === "full" && carvingRandom() < (config.carvings ?? 0)) {
         carve(walls, axis, face, side, mid, wallStyle, carvingRandom);
+      }
+
+      if (segment.kind === "full" && (config.lockers || config.shops)) {
+        const roll = frontRandom();
+        const face = { axis, plane, side, mid, width: cs - 2 * HALF_THICKNESS, floor: ground, height: ceilingHere - ground };
+        if (roll < (config.lockers ?? 0)) {
+          addLockers(props, local, face, config.lockerColors ?? ["#5f7d86", "#4f6e78"], frontRandom);
+        } else if (roll < (config.lockers ?? 0) + (config.shops ?? 0)) {
+          addShop(props, local, { ...face, height: Math.min(h, face.height) }, config.signColors ?? ["#d9d2c0", "#c4574a", "#3f7f86"], frontRandom);
+        }
       }
 
       // Framed pictures: each face rolls independently.
@@ -197,10 +216,39 @@ export function buildMazeGeometry(
     }
 
     ground = sill;
+    if (config.sky && isDoor) {
+      // The front of a house, and none of the rest of it
+      local(props, from - 0.06, to + 0.06, height, height + 0.08, -0.22, 0.22, cap);
+    }
     if (segment.kind === "half") {
       local(props, from - 0.02, to + 0.02, height, height + 0.035, -0.13, 0.13, cap);
     }
   }
+
+  if (config.ink) {
+    const drawing = (x: number, z: number) => chunkAt(x, z).props;
+    drawWalls(layout, drawing, seed, cs * 0.1, h * 0.8);
+    const roll = makeSeededRandom(seed ^ 0x3e7a);
+    const corrections = (["x", "z"] as const).flatMap((axis) => {
+      const [lines, cells] = axis === "x" ? [nx, nz] : [nz, nx];
+      return Array.from({ length: (lines - 1) * cells }, (_, i) => ({ axis, line: 1 + Math.floor(i / cells), along: i % cells }))
+        .filter((e) => roll() < (config.ink?.corrections ?? 0) && !layout.segmentAt(e.axis, e.line, e.along));
+    });
+    drawCorrections(layout, drawing, corrections, seed);
+  }
+
+  const partitions = (layout.restless?.sites ?? []).map(({ axis, line, along }) => {
+    const out = make();
+    const [a, b] = [along * cs, (along + 1) * cs];
+    const plane = line * cs;
+    // A shade thinner than the walls that stay put, so as to fit in between them
+    const r = HALF_THICKNESS - 0.012;
+    for (const side of [1, -1] as const) {
+      out.wallQuad(axis, plane + side * r, side, a - r, b + r, 0, h, full);
+      out.wallQuad(axis === "x" ? "z" : "x", side > 0 ? b + r : a - r, side, plane - r, plane + r, 0, h, full);
+    }
+    return out.build();
+  });
 
   // Where a tall chamber opens onto something lower, close the gap above.
   if (layout.maxHeight > h) addCeilingSteps(layout, chunkAt, full);
@@ -260,7 +308,9 @@ export function buildMazeGeometry(
   const ceilingStyle = style(config.ceilingColor, 1);
   const slab = (x0: number, z0: number, x1: number, z1: number, y: number) =>
     ceiling.quad([[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1]], [0, -1, 0], ceilingStyle, [x0, z0, x1, z0, x1, z1, x0, z1]);
-  if (layout.maxHeight === h) slab(0, 0, w, d, h);
+  if (config.sky) {
+    // Nothing up there
+  } else if (layout.maxHeight === h) slab(0, 0, w, d, h);
   else {
     for (let x = 0; x < nx; x++) {
       for (let z = 0; z < nz; z++) if (!layout.cavernAt(x, z)) slab(x * cs, z * cs, (x + 1) * cs, (z + 1) * cs, layout.ceilingAt(x, z));
@@ -273,10 +323,11 @@ export function buildMazeGeometry(
     props: all.filter((c) => !c.props.empty).map((c) => c.props.build()),
     pictures: pictures.empty ? null : pictures.build(),
     floor: floor.build(),
-    ceiling: ceiling.build(),
+    ceiling: ceiling.empty ? null : ceiling.build(),
     water: water?.build() ?? null,
     caverns: caverns.map((r) => r.build()),
     slides,
+    partitions,
   };
 }
 

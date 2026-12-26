@@ -6,6 +6,7 @@ import { stackVector } from "./lightmapBaker";
 import { STACK_DEFINES, planLookup } from "./stackLayout";
 import { LAMPS, WATER_DROP } from "../utils/pools";
 import { type MazeLayout } from "./mazeLayout";
+import { flashlightUniforms } from "./flashlightState";
 import { CAUSTIC_GLSL, WATER_GLSL } from "./water";
 
 /** Uniforms shared by every material in the maze (and the dust). */
@@ -108,6 +109,11 @@ export const LIGHT_GLSL = /* glsl */ `
   uniform vec2 uFlick;
   uniform vec3 uFlickColor;
   uniform float uFade;
+  #ifdef HAS_BELL
+    uniform sampler2D uBell;
+    // How much of a cell's light is on
+    float lightsOn(vec2 xz) { return texture2D(uBell, xz / (uGrid.xy * uGrid.z)).r; }
+  #endif
 
   vec3 bakedLight(vec2 uv) {
     vec4 a = textureLod(uLight0, uv, 0.0);
@@ -146,6 +152,21 @@ const FRAGMENT_PARS = /* glsl */ `
     uniform vec3 uWallColor;
     uniform vec3 uCeilingColor;
     uniform vec2 uReflectTiles;
+    #ifdef HAS_BEAM
+      uniform vec2 uBeam;
+      uniform vec3 uBeamPosition;
+      uniform vec3 uBeamDirection;
+      uniform float uSpill;
+      // The flashlight, near enough: no shadows and no pattern
+      float torch(vec3 p, vec3 n) {
+        vec3 to = uBeamPosition - p;
+        float d = max(length(to), 0.3);
+        to /= d;
+        float cone = smoothstep(uBeam.y, mix(uBeam.y, 1.0, 0.7), dot(-to, uBeamDirection));
+        float reach = max(0.0, 1.0 - pow(d / 34.0, 4.0));
+        return max(dot(n, to), 0.0) * uBeam.x * reach * (cone * 0.6 / (d * d) + uSpill / 280.0 / pow(d, 1.5));
+      }
+    #endif
 
     // What the floor sees: walls and ceiling with their baked light, plus the
     // fixtures themselves, softened by roughness and distance.
@@ -159,6 +180,15 @@ const FRAGMENT_PARS = /* glsl */ `
         ? uCeilingColor * textureLod(uCeilingMap, hp.xz * uReflectTiles.y, lod).rgb
         : uWallColor * textureLod(uWallMap, vec2(abs(hn.x) > 0.5 ? hp.z : hp.x, hp.y) * uReflectTiles.x, lod).rgb;
       vec3 c = albedo * bakedLight(lmAddress(hp + hn * 0.02, hn)) * RECIPROCAL_PI;
+      #ifdef HAS_BEAM
+        c += albedo * vec3(1.0, 0.94, 0.83) * torch(hp, hn) * uFade * RECIPROCAL_PI;
+      #endif
+      #ifdef HAS_BELL
+        float lit = lightsOn(hp.xz + hn.xz * 0.2);
+        c *= lit;
+      #else
+        const float lit = 1.0;
+      #endif
 
       ivec2 grid = ivec2(uGrid.xy);
       ivec2 cell = ivec2(floor((hp.xz + hn.xz * 0.1) / uGrid.z));
@@ -179,7 +209,7 @@ const FRAGMENT_PARS = /* glsl */ `
             ? smoothstep(soft, -soft, e.x) * smoothstep(soft, -soft, e.y)
             : smoothstep(soft, -soft, e.x) * min(1.0, 0.012 / (soft * soft));
           float live = g.z < 0.5 ? 1.0 : (g.z < 1.5 ? uFlick.x : uFlick.y);
-          c += uFlickColor * (ahead ? f.w * cover * live * uFade : 0.0);
+          c += uFlickColor * (ahead ? f.w * cover * live * lit * uFade : 0.0);
         }
       }
       return c;
@@ -209,6 +239,9 @@ const METALNESS = /* glsl */ `
   #ifdef MAZE_PROPS
     metalnessFactor = vPbr.y;
     totalEmissiveRadiance = vColor.rgb * (vPbr.z * uFade * (vPbr.w < 0.5 ? 1.0 : (vPbr.w < 1.5 ? uFlick.x : uFlick.y)));
+    #ifdef HAS_BELL
+      totalEmissiveRadiance *= lightsOn(vWorldPos.xz);
+    #endif
   #endif
 `;
 
@@ -249,6 +282,9 @@ const BAKED = /* glsl */ `
     vec4 l0 = texture2D(uLight0, vLightUv);
     vec4 l1 = texture2D(uLight1, vLightUv);
     vec3 baked = (l0.rgb + uFlickColor * (l0.a * uFlick.x + l1.a * uFlick.y)) * uFade;
+    #ifdef HAS_BELL
+      baked *= lightsOn(vWorldPos.xz + (vec4(nonPerturbedNormal, 0.0) * viewMatrix).xz * 0.3);
+    #endif
     float total = dot(l0.rgb, vec3(0.2126, 0.7152, 0.0722)) + l0.a + l1.a;
     float len = length(l1.rgb);
     // How much of the light agrees on a direction: 1 = a single lamp
@@ -263,6 +299,11 @@ const BAKED = /* glsl */ `
       #ifdef MAZE_MACRO
         irradiance *= shimmer(vWorldPos, normalize((vec4(nonPerturbedNormal, 0.0) * viewMatrix).xyz));
       #endif
+    #endif
+    #ifdef MAZE_INK
+      // Paper is as bright as paper is, all over
+      irradiance = vec3(PI * uFade);
+      focus = 0.0;
     #endif
     vec3 beam = baked * (focus * bump / flat_);
     reflectedLight.directSpecular += beam * BRDF_GGX(dir, geometryViewDir, normal, material);
@@ -322,7 +363,11 @@ const FOG = /* glsl */ `
         #else
           vec4 lit = textureLod(uLight0, q.xz * uAtlas.x / uAtlasSize, 0.0);
         #endif
-        air += lit.rgb + uFlickColor * (lit.a * uFlick.x);
+        vec3 glow = lit.rgb + uFlickColor * (lit.a * uFlick.x);
+        #ifdef HAS_BELL
+          glow *= lightsOn(q.xz);
+        #endif
+        air += glow;
       }
       air *= uFade * 0.25 * uHaze * (1.0 - exp(-dist * 0.09));
     }
@@ -346,6 +391,10 @@ export interface MazeMaterialOptions {
   water?: boolean;
   /** Floors at different heights, or tunnels. */
   relief?: boolean;
+  /** The lights go out when the bell does. */
+  bell?: boolean;
+  /** Drawn, not lit. */
+  ink?: boolean;
   /** Multi-storey level. */
   storeys?: boolean;
   reflection?: {
@@ -355,6 +404,8 @@ export interface MazeMaterialOptions {
     wallColor: THREE.Color;
     ceilingColor: THREE.Color;
     tiles: THREE.Vector2;
+    /** Reflect the flashlight too, with this much of it scattered about. */
+    beam?: number;
     pillars: boolean;
     chambers: boolean;
   };
@@ -381,10 +432,16 @@ export function makeMazeMaterial(o: MazeMaterialOptions): THREE.MeshStandardMate
   if (o.kind === "water") defines.MAZE_WATER = "";
   if (o.water) Object.assign(defines, { HAS_WATER: "", LAMPS });
   if (o.relief) defines.HAS_RELIEF = "";
+  if (o.bell) defines.HAS_BELL = "";
+  if (o.ink) defines.MAZE_INK = "";
   if (o.storeys) Object.assign(defines, STACK_DEFINES);
   const uniforms: Record<string, THREE.IUniform> = { ...o.uniforms };
   if (o.reflection) {
     defines.MAZE_REFLECT = "";
+    if (o.reflection.beam !== undefined) {
+      defines.HAS_BEAM = "";
+      Object.assign(uniforms, flashlightUniforms, { uSpill: { value: o.reflection.beam } });
+    }
     if (o.reflection.pillars) defines.HAS_PILLARS = "";
     if (o.reflection.chambers) defines.HAS_CHAMBERS = "";
     Object.assign(uniforms, {

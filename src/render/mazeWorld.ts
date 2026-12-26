@@ -2,11 +2,13 @@ import * as THREE from "three";
 import { type LevelConfig, type TextureSpec, type NormalMapSpec } from "../types/LevelConfig";
 import { type LightFixture } from "../utils/lightPlacement";
 import { loadNormalMapFromSpec, loadTextureFromSpec } from "../utils/textureLoader";
+import { Bell, ringBell } from "./bell";
 import { fixtureLight } from "./fixtures";
 import { LightmapBaker, type BakeSurface } from "./lightmapBaker";
 import { buildMazeGeometry } from "./mazeGeometry";
 import { type MazeLayout } from "./mazeLayout";
 import { makeFixtureTexture, makeMazeMaterial, makeWorldUniforms, type WorldUniforms } from "./mazeMaterial";
+import { makeSky } from "./sky";
 import { buildStackGeometry } from "./stackGeometry";
 import { makeWaterTextures } from "./water";
 import { renderPictures, renderSurface, withTarget, type SurfaceTextures } from "./surfaceTextures";
@@ -45,6 +47,12 @@ export class MazeWorld {
   private water: MazeLayout["water"];
   private lastEye: THREE.Vector3 | null = null;
   /** Multi-storey levels: every copy of every block, with the height of its middle. */
+  private bell: Bell | null = null;
+  private restless: MazeLayout["restless"];
+  /** One mesh for each restless site. */
+  private partitions: THREE.Mesh[] = [];
+  private sinceMove = 0;
+  private facing = new THREE.Vector3();
   private stacked: Array<{ mesh: THREE.Mesh; y: number; range: number; shadowRange: number; lod?: "near" | "far" }> = [];
 
   static async load(
@@ -123,7 +131,7 @@ export class MazeWorld {
       .filter((l) => l !== null)
       .concat(layout.stack?.lights ?? []);
     this.water = layout.water;
-    const water = makeWaterTextures(layout.water, config.pools?.color ?? "#74e0e0");
+    const water = makeWaterTextures(layout.water, config.pools?.color ?? "#74e0e0", config.pools?.murk);
     if (water) this.disposables.push(water);
     this.baker = new LightmapBaker(
       gl,
@@ -143,6 +151,11 @@ export class MazeWorld {
       { haze: config.haze ?? 0 }
     );
     Object.assign(this.uniforms, water?.uniforms);
+    if (config.bell && !layout.stack) {
+      this.bell = new Bell(layout, config.bell);
+      this.uniforms.uBell = { value: this.bell.texture };
+      this.disposables.push(this.bell.texture);
+    }
     const macro = this.uniforms.uMacro.value as THREE.Texture;
     const fixtureTexture = makeFixtureTexture(layout, fixtures);
     const white = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
@@ -153,6 +166,7 @@ export class MazeWorld {
     const { stack } = layout;
     const storeys = stack !== undefined;
     const relief = layout.relief !== undefined;
+    const extras = { bell: this.bell !== null, ink: config.ink !== undefined };
 
     // Created first on purpose: three draws opaque objects in material order,
     // and walls hide most of the floor and ceiling behind them.
@@ -166,8 +180,9 @@ export class MazeWorld {
       uniforms,
       storeys,
       relief,
+      ...extras,
     });
-    const propMaterial = makeMazeMaterial({ kind: "props", uniforms, storeys, relief });
+    const propMaterial = makeMazeMaterial({ kind: "props", uniforms, storeys, relief, ...extras });
     const floorRoughness = config.floorRoughness ?? 1;
     const reflection = {
       fixtures: fixtureTexture,
@@ -176,6 +191,8 @@ export class MazeWorld {
       wallColor: new THREE.Color(config.wallColor),
       ceilingColor: new THREE.Color(config.ceilingColor),
       tiles: new THREE.Vector2(1 / surfaces.wall.tile, 1 / surfaces.ceiling.tile),
+      // Where there is no other light to speak of, yours is worth a reflection
+      beam: config.lightStyle === "none" ? config.flashlightSpill ?? 0 : undefined,
       pillars: layout.pillars.length > 0,
       chambers: layout.maxHeight > layout.wallHeight || layout.relief !== undefined,
     };
@@ -188,6 +205,7 @@ export class MazeWorld {
       uniforms,
       storeys,
       relief,
+      ...extras,
       water: water !== null,
       reflection: floorRoughness < REFLECTIVE_ROUGHNESS && !storeys ? reflection : undefined,
     });
@@ -201,12 +219,13 @@ export class MazeWorld {
       uniforms,
       storeys,
       relief,
+      ...extras,
     });
 
     this.disposables.push(wallMaterial, propMaterial, floorMaterial, ceilingMaterial);
     let pictureMaterial: THREE.Material | null = null;
     if (paint) {
-      pictureMaterial = makeMazeMaterial({ kind: "picture", map: paint.map, detail: paint.detail, uniforms, storeys, relief });
+      pictureMaterial = makeMazeMaterial({ kind: "picture", map: paint.map, detail: paint.detail, uniforms, storeys, relief, ...extras });
       this.disposables.push(pictureMaterial);
     }
     this.group.visible = false;
@@ -264,7 +283,7 @@ export class MazeWorld {
     geometry.caverns.forEach((g) => add(g, wallMaterial, true));
     geometry.props.forEach((g) => add(g, propMaterial, true));
     if (geometry.slides.length) {
-      const flowMaterial = makeMazeMaterial({ kind: "flow", uniforms, relief, water: true });
+      const flowMaterial = makeMazeMaterial({ kind: "flow", uniforms, relief, ...extras, water: true });
       this.disposables.push(flowMaterial);
       for (const { shell, flow } of geometry.slides) {
         add(shell, propMaterial, true);
@@ -272,10 +291,22 @@ export class MazeWorld {
       }
     }
     add(geometry.floor, floorMaterial, false);
-    add(geometry.ceiling, ceilingMaterial, false);
+    if (geometry.ceiling) add(geometry.ceiling, ceilingMaterial, false);
+    if (config.sky) {
+      const sky = makeSky(config.sky.color, this.uniforms.uFade);
+      this.group.add(sky);
+      this.disposables.push(sky.geometry, sky.material as THREE.Material);
+    }
+    this.restless = layout.restless;
+    geometry.partitions.forEach((g, i) => {
+      add(g, wallMaterial, true);
+      const mesh = this.group.children[this.group.children.length - 1] as THREE.Mesh;
+      mesh.visible = layout.restless!.sites[i].up;
+      this.partitions.push(mesh);
+    });
     if (geometry.water) {
       // Last, so that the deck in front of it is already there to hide it
-      const waterMaterial = makeMazeMaterial({ kind: "water", roughness: 0.06, uniforms, relief, water: true, reflection });
+      const waterMaterial = makeMazeMaterial({ kind: "water", roughness: 0.06, uniforms, relief, ...extras, water: true, reflection });
       this.disposables.push(waterMaterial);
       add(geometry.water, waterMaterial, false);
     }
@@ -299,9 +330,22 @@ export class MazeWorld {
       mesh.castShadow = distance < shadowRange;
     }
     this.time += Math.min(delta, 0.1);
+    if (this.bell?.update(this.time, camera.position)) ringBell();
+    if (this.restless) this.rearrange(this.restless, camera, delta);
     if (this.water) this.stir(this.water, camera.position, Math.max(delta, 1e-3));
     this.uniforms.uFade.value = THREE.MathUtils.smoothstep(this.time, 0.1, FADE_SECONDS);
     this.uniforms.uFlick.value.set(flicker(this.time, 0), flicker(this.time, 37.7));
+  }
+
+  /** Move the partitions about behind the player's back. */
+  private rearrange(restless: NonNullable<MazeLayout["restless"]>, camera: THREE.Camera, delta: number) {
+    this.sinceMove += delta;
+    if (this.sinceMove < restless.every) return;
+    this.sinceMove = 0;
+    camera.getWorldDirection(this.facing);
+    if (restless.shuffle(camera.position, this.facing)) {
+      restless.sites.forEach((site, i) => (this.partitions[i].visible = site.up));
+    }
   }
 
   /** Rings spread from the player while they move through a pool, and die down after. */
