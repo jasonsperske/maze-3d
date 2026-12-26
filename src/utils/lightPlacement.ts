@@ -21,6 +21,27 @@ export type LightFixture = { state: FixtureState } & (
   | { kind: "ceiling-sconce";  cell: Cell; position: Vec3 }
 );
 
+/** Beside every door, on the side it was listed from. */
+export function placePorchLights(
+  doors: Array<{ cell: Cell; direction: "north" | "south" | "east" | "west"; position: Vec3 }>,
+  seed: number, flickerFrequency = 0.08, deadFrequency = 0
+): LightFixture[] {
+  const random = makeSeededRandom(seed ^ 0x9043);
+  const INWARD = { north: [0, 1], south: [0, -1], east: [-1, 0], west: [1, 0] } as const;
+  return doors.map(({ cell, direction, position }) => {
+    const [dx, dz] = INWARD[direction];
+    const beside = random() < 0.5 ? 0.78 : -0.78;
+    const roll = random();
+    return {
+      kind: "wall-sconce",
+      state: roll < deadFrequency ? "dead" : roll < deadFrequency + flickerFrequency ? "flicker-a" : "steady",
+      cell,
+      position: { x: position.x + dx * 0.28 + dz * beside, y: 1.95, z: position.z + dz * 0.28 + dx * beside },
+      direction: { x: dx, y: 0, z: dz },
+    };
+  });
+}
+
 // Decide which cells host a light, then for "explorer" pick a fixture variant
 // per cell (corner spotlight if the cell has a viable interior corner,
 // otherwise a floor lantern). Returns positions in world units; CeilingLights
@@ -39,7 +60,7 @@ export function placeLights(
   deadFrequency = 0
 ): LightFixture[] {
   const out: LightFixture[] = [];
-  if (style === "none") return out;
+  if (style === "none" || style === "porch") return out;
   const random = makeSeededRandom(seed);
   // Separate stream so fixture health never disturbs where fixtures go.
   const stateRandom = makeSeededRandom(seed ^ 0x1a47);
