@@ -1,8 +1,10 @@
+import { type DoorEntry } from "./doorUtils";
+
 /** Which doors somebody has been through, and how often. Kept in their browser and nowhere else. */
 
 const KEY = "maze3d_doors";
 
-/** Times through each door, by id. */
+/** Times through each door, in or out, by id. */
 export type DoorTally = Record<string, number>;
 
 /** The same level with another seed is another set of doors. */
@@ -30,4 +32,19 @@ export function countDoor(seed: number, id: string): void {
   } catch {
     // Nowhere to write it down. The door still opens.
   }
+}
+
+let arrived = false;
+
+/** Count the door the player has just come in by, if that's how they got here. */
+export function countArrival(seed: number, doors: DoorEntry[]): void {
+  if (arrived) return;
+  arrived = true;
+  // Reloading the page, or going back to it, isn't coming through the door again
+  const [entry] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
+  if (entry && entry.type !== "navigate") return;
+  const hashOf = (url: string) => new URL(url).searchParams.get("hash");
+  const here = hashOf(window.location.href);
+  const door = here && doors.find((d) => hashOf(d.dest_url) === here);
+  if (door) countDoor(seed, door.id);
 }
