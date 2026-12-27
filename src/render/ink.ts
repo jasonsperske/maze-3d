@@ -1,3 +1,4 @@
+import { strokes, tallySeed } from "./chalk";
 import { type GeometryBuffer, type PropStyle } from "./geometryBuffer";
 import { HALF_THICKNESS, style } from "./wallDecor";
 import { type MazeLayout, type WallSegment } from "./mazeLayout";
@@ -109,6 +110,13 @@ export function drawWalls(
           mid + doorHalf - 0.06 + 0.028 * Math.cos((i / 8) * Math.PI * 2), 1 + 0.028 * Math.sin((i / 8) * Math.PI * 2),
         ]);
         pen.path(knob, INK, 0.012, 0);
+        // In the red pencil, in the margin of the top panels
+        const marker = new Pen(out, axis, at, side, makeSeededRandom(tallySeed(axis, line, along)));
+        const flip = (axis === "x") === (side > 0) ? -1 : 1;
+        for (const [p, q] of strokes(layout.tally?.(axis, line, along) ?? 0, tallySeed(axis, line, along))) {
+          const on = ([x, y]: [number, number]): V2 => [mid + flip * x, Math.min(1.4, doorTop * 0.62) + y];
+          marker.line(on(p), on(q), RED, 0.012, 0);
+        }
       } else if (axis === "z" ? side > 0 : side < 0 && random() < 0.4) {
         // Hatching stands in for shade
         const reach = h * (0.5 + random() * 0.5);

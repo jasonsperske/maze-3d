@@ -46,6 +46,7 @@ I stood in a doorway for a while after that. On the monitor I had *noticed* that
 - **API integration** - Doors trigger calls to external API for multi-maze experiences
 - **State persistence** - Your position and maze seed are saved when transitioning through doors
 - **Return mechanism** - Come back to the same maze at your last position
+- **Tally marks** - A door you have been through has a chalk stroke on it for each time, up to fifteen. They are kept in your browser (`maze3d_doors` in local storage), by level and seed, and are never sent anywhere
 
 ### 🎲 Seeded Generation
 - **Deterministic mazes** - Same seed always generates identical maze layout

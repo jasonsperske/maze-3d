@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { type LevelConfig } from "../types/LevelConfig";
+import { chalkFor, drawTally } from "./chalk";
 import { type GeometryBuffer, type PropStyle } from "./geometryBuffer";
 
 /** Things fixed to walls, shared by every kind of level. */
@@ -34,6 +35,14 @@ interface WallSpot {
   floor: number;
 }
 
+/** Times through a door, and whatever makes its strokes unlike the next one's. */
+export interface Tally {
+  count: number;
+  seed: number;
+  /** On a curved wall a door is as straight as ever: how far its middle is out from the curve. */
+  bulge?: number;
+}
+
 export interface DoorLook {
   frame: PropStyle;
   door: PropStyle;
@@ -56,7 +65,8 @@ export function doorStyles(config: LevelConfig): DoorLook {
 export function addDoor(
   props: GeometryBuffer, local: LocalBox,
   spot: WallSpot & { doorHalf: number; doorTop: number; hingeRoll: number; glowRoll: number },
-  look: DoorLook, ajar?: (build: (out: GeometryBuffer) => void) => void
+  look: DoorLook, ajar?: (build: (out: GeometryBuffer) => void) => void,
+  tally?: Tally
 ) {
   const { axis, plane, side, mid, doorHalf, doorTop, hingeRoll, glowRoll, floor } = spot;
   const { frame, door, panel } = look;
@@ -90,6 +100,22 @@ export function addDoor(
       for (let i = 0; i < rails.length; i += 2) {
         local(props, w0, w1, rails[i], rails[i + 1], slab, proud, door, side);
       }
+    }
+    if (tally?.count) {
+      const chalk = chalkFor(door);
+      const [middle, stile] = [Math.min(1.3, doorTop * 0.6), w0 + 0.1];
+      // On the panels where there are panels, and on what stands proud of them where there isn't
+      const upright = (x: number) => !look.plain && Math.abs(x) < 0.04;
+      const raised = (x: number, y: number) => upright(x) || (!look.plain && (mid + x < stile || (y > y1 * 0.44 && y < y1 * 0.44 + 0.13)));
+      const bulge = tally.bulge === undefined ? 0 : tally.bulge + 0.002;
+      drawTally(tally.count, tally.seed, (x0, x1, y0, y1) => {
+        // The strip up the middle is narrow enough to follow the wall. Nothing else on the door does.
+        const out = upright((x0 + x1) / 2) ? Math.max(0, bulge) : bulge;
+        const on = (raised((x0 + x1) / 2, middle + (y0 + y1) / 2) ? proud : slab) + side * out;
+        // Read left to right from in front of the door
+        const [s0, s1] = (axis === "x") === (side > 0) ? [mid - x1, mid - x0] : [mid + x0, mid + x1];
+        local(props, s0, s1, middle + y0, middle + y1, on, on + side * 0.0015, chalk, side);
+      });
     }
     const hinge = hingeRoll < 0.5 ? 1 : -1;
     const knobS = mid + hinge * (doorHalf - 0.07);

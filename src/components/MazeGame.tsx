@@ -10,7 +10,8 @@ import { RightControllerFlashlight, RightHandFlashlight } from "./HandFlashlight
 import { FlashlightContext } from "../hooks/useFlashlight";
 import { buildMazeLayout } from "../render/mazeLayout";
 import { makeSeededRandom } from "../utils/seededRandom";
-import { storeMazeData, listMazeDoors, numberOf } from "../utils/doorUtils";
+import { storeMazeData, listMazeDoors, numberOf, wallOf } from "../utils/doorUtils";
+import { countDoor, readTally } from "../utils/doorTally";
 import { apiDoorCollision } from "../handlers/apiDoorCollision";
 import { type DoorCollisionContext } from "../handlers/types";
 import { type LevelConfig } from "../types/LevelConfig";
@@ -356,6 +357,20 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
     [doorList]
   );
 
+  // Read again on the way back in: a page left through a door can be shown as it was
+  const [visit, setVisit] = useState(0);
+  useEffect(() => {
+    const onShow = (e: PageTransitionEvent) => { if (e.persisted) setVisit((n) => n + 1); };
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
+  }, []);
+  const tally = useMemo(() => {
+    void visit;
+    const counts = readTally(seed);
+    const walls = new Map(doorList.flatMap((d) => (counts[d.id] ? [[[...wallOf(d), d.storey ?? 0].join(), counts[d.id]] as const] : [])));
+    return (axis: "x" | "z", line: number, along: number, storey = 0) => walls.get([axis, line, along, storey].join()) ?? 0;
+  }, [doorList, seed, visit]);
+
   const handleDoorCollision = useCallback(
     (doorPosition: { x: number; y: number; z: number }, wallNormalAngle: number, id?: string) => {
       const doorId = id ?? doorIdMap.get(`${doorPosition.x},${doorPosition.y},${doorPosition.z}`) ?? `door-unknown-${doorPosition.x}-${doorPosition.z}`;
@@ -365,6 +380,7 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
         cameraRotationY: cameraRotationRef.current.y,
         doorId,
       };
+      countDoor(seed, doorId);
       apiDoorCollision(doorPosition, wallNormalAngle, context);
     },
     [seed, playerPosition, doorIdMap]
@@ -423,10 +439,11 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
 
   const layout = useMemo(
     () => {
-      if (stack) return buildStackLayout(stack, config.layers?.woodColor);
+      if (stack) return Object.assign(buildStackLayout(stack, config.layers?.woodColor), { tally });
       const layout = buildMazeLayout(maze, cellSize, wallHeight, seed, config, pillars, mapData?.doors, plan?.ceilings ?? chambers?.ceilings, arches, relief, plan);
       if (config.pools && start) layout.water = makePools(layout, seed ^ 0x9001, config.pools, chambers?.rooms ?? [], start, dark);
       if (config.slides && chambers) layout.slides = makeSlides(layout, seed ^ 0x51de, config.slides, chambers.rooms);
+      layout.tally = tally;
       layout.restless = restless;
       if (config.bend && !relief && !config.slides) layout.bend = new Bend(seed ^ 0xbe4d, config.bend, cellSize);
       if (config.props) layout.props = placeProps(layout, seed ^ 0x9209, config, start, plan);
@@ -442,7 +459,7 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
       layout.live = makeLive(layout, config, seed);
       return layout;
     },
-    [stack, maze, cellSize, wallHeight, seed, config, pillars, mapData, chambers, relief, arches, restless, start, dark, plan]
+    [stack, maze, cellSize, wallHeight, seed, config, pillars, mapData, chambers, relief, arches, restless, start, dark, plan, tally]
   );
 
   const flashlight = useMemo(

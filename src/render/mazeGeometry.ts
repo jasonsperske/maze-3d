@@ -11,6 +11,7 @@ import { GeometryBuffer, type PropStyle } from "./geometryBuffer";
 import { HALF_THICKNESS, addDoor, addPicture, doorStyles, style } from "./wallDecor";
 import { addFixture } from "./fixtures";
 import { addDoorNumber, addLockers, addShop } from "./fronts";
+import { tallySeed } from "./chalk";
 import { drawCorrections, drawWalls } from "./ink";
 import { doorNumber } from "../utils/doorUtils";
 import { type LightmapAtlas } from "./lightmapAtlas";
@@ -99,6 +100,16 @@ export function buildMazeGeometry(
     if (!layout.relief) return 0;
     const [x, z] = axis === "x" ? [line, j] : [j, line];
     return Math.min(layout.floorAt(x - 1, z - 1), layout.floorAt(x, z - 1), layout.floorAt(x - 1, z), layout.floorAt(x, z));
+  };
+
+  /** How far a straight line across a door is out from the curve of the wall, halfway along. */
+  const bulgeOf = (axis: "x" | "z", plane: number, side: 1 | -1, mid: number, half: number) => {
+    const { bend } = layout;
+    if (!bend) return undefined;
+    const at = (s: number) => (axis === "x" ? bend.point(plane, s) : bend.point(s, plane));
+    const [p, m, q] = [at(mid - half), at(mid), at(mid + half)];
+    const n = bend.normal(...(axis === "x" ? [plane, mid] : [mid, plane]) as [number, number], axis === "x" ? [side, 0, 0] : [0, 0, side]);
+    return ((p[0] + q[0]) / 2 - m[0]) * n[0] + ((p[1] + q[1]) / 2 - m[1]) * n[2];
   };
 
   const heightOf = (s: WallSegment | undefined) => (!s ? 0 : s.kind === "half" ? h / 2 : h);
@@ -228,7 +239,9 @@ export function buildMazeGeometry(
           props.rigid = [hx, hz];
           build(props);
           props.placement = props.rigid = null;
-        } : undefined);
+        } : undefined, {
+          count: layout.tally?.(axis, line, along) ?? 0, seed: tallySeed(axis, line, along), bulge: bulgeOf(axis, plane, side, mid, doorHalf),
+        });
         if (config.doorSigns) {
           const { text, color = "#1c2f4a", ink = "#f4e9c8", lit = 1, size: [w, tall] = [0.9, 0.34] } = config.doorSigns;
           const says = text[Math.floor(signRandom() * text.length)].replace(/%/g, () => String(1 + Math.floor(signRandom() * 48)));
