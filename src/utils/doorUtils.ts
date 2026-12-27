@@ -195,6 +195,14 @@ function realDoorAPI(
   window.location.href = `${DOOR_API_URL}?${params.toString()}`;
 }
 
+/** Whether the player's doors at backrooms.zone still lead where they did under this seed. */
+export async function seedIsCurrent(seed: string): Promise<boolean> {
+  if (USE_MOCK_API) return true;
+  const answer = await fetch(new URL(`/seeds/${encodeURIComponent(seed)}`, DOOR_API_URL));
+  if (!answer.ok) return true;
+  return (await answer.json()).current !== false;
+}
+
 // Main API call function - uses mock or real based on configuration
 export async function callDoorAPI(
   currentUrl: string,

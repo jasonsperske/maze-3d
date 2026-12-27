@@ -11,7 +11,7 @@ import { FlashlightContext } from "../hooks/useFlashlight";
 import { buildMazeLayout } from "../render/mazeLayout";
 import { makeSeededRandom } from "../utils/seededRandom";
 import { storeMazeData, listMazeDoors, numberOf, wallOf } from "../utils/doorUtils";
-import { countArrival, countDoor, leaveFloor, readOrigins, readTally, takeLeft } from "../utils/doorTally";
+import { countArrival, countDeparture, readOrigins, readTally, takeLeft, wipeIfReset } from "../utils/doorTally";
 import { apiDoorCollision } from "../handlers/apiDoorCollision";
 import { type DoorCollisionContext } from "../handlers/types";
 import { type LevelConfig } from "../types/LevelConfig";
@@ -360,13 +360,22 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
   // Read again on the way back in: a page left through a door can be shown as it was
   const [visit, setVisit] = useState(0);
   useEffect(() => {
-    const onShow = (e: PageTransitionEvent) => { 
+    const onShow = (e: PageTransitionEvent) => {
       if (!e.persisted) return;
       takeLeft(); // They never got anywhere
       setVisit((n) => n + 1);
     };
+    // They may have reset their seed since, here or in another tab
+    const check = () => {
+      if (document.visibilityState === "visible") wipeIfReset().then((wiped) => { if (wiped) setVisit((n) => n + 1); });
+    };
+    check();
     window.addEventListener("pageshow", onShow);
-    return () => window.removeEventListener("pageshow", onShow);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      window.removeEventListener("pageshow", onShow);
+      document.removeEventListener("visibilitychange", check);
+    };
   }, []);
   const { tally, origin } = useMemo(() => {
     void visit;
@@ -389,8 +398,7 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
         cameraRotationY: cameraRotationRef.current.y,
         doorId,
       };
-      countDoor(seed, doorId);
-      leaveFloor();
+      countDeparture(seed, doorId);
       apiDoorCollision(doorPosition, wallNormalAngle, context);
     },
     [seed, playerPosition, doorIdMap]
