@@ -335,6 +335,20 @@ export interface LoopConfig {
 
 export type SoundName = "pool" | "cough" | "tumble" | "hum" | "rails" | "wind" | "tannoy";
 
+/**
+ * Cubes in hyperbolic space, five round every edge. Twenty of them are one hall, the rest
+ * are rooms off it. Every solid face is a floor, and down is whichever one you're on.
+ */
+export interface HyperbolicConfig {
+  cell?: number;    // metres across a cube, face to face (4.4)
+  rooms?: number;   // cubes besides the hall's (60)
+  depth?: number;   // rooms between the hall and the furthest of them, at most (4)
+  ledges?: number;  // 0–1 share of the faces inside the hall that are solid (0.3)
+  stairs?: number;  // 0–1 share of the other corners with stairs, past the ones needed (0.12)
+  doors?: number;   // round ones, at most one to a cube (40)
+  figures?: number; // other people (0)
+}
+
 export interface LevelConfig {
   // Visuals
   wallColor: string;
@@ -523,6 +537,11 @@ export interface LevelConfig {
   // is the 0–1 share of open edges with a crossed-out wall across them, which is
   // only a drawing of one. Not with `layers`, `tiers`, `chambers` or `openPlan` columns.
   ink?: { corrections?: number };
+
+  // A level that isn't in ordinary space (see HyperbolicConfig). It has its own cubes,
+  // stairs and doors, and of everything else here uses only `fog`, `flashlight`,
+  // `exposure`, `bloom`, `shader` and `shaderOptions`.
+  hyperbolic?: HyperbolicConfig;
 
   // Post-processing shader applied over the whole canvas, e.g. "vhs"
   shader?: string;

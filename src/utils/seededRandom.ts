@@ -9,3 +9,15 @@ export function makeSeededRandom(seed: number): () => number {
     return (((m_z << 16) + (m_w & 65535)) >>> 0) / 4294967296;
   };
 }
+
+/** A level's seed from its name: the number, if that's what it is. */
+export function seedFromString(s: string): number {
+  const n = parseInt(s, 10);
+  if (!isNaN(n)) return n;
+  // djb2 hash for named seeds like "house"
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) {
+    h = (((h << 5) + h) ^ s.charCodeAt(i)) >>> 0;
+  }
+  return h;
+}

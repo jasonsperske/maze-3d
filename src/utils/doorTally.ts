@@ -135,7 +135,7 @@ export async function wipeIfReset(): Promise<boolean> {
 let arrived = false;
 
 /** Count the door the player has just come in by, if that's how they got here. */
-export function countArrival(seed: number, doors: DoorEntry[]): void {
+export function countArrival(seed: number, doors: Array<Pick<DoorEntry, "id" | "dest_url">>): void {
   if (arrived) return;
   arrived = true;
   const left = takeLeft();

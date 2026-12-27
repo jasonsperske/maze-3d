@@ -1,3 +1,4 @@
+import { HyperbolicGame } from "../components/HyperbolicGame";
 import { MazeGame } from "../components/MazeGame";
 import { useLevelConfig } from "../hooks/useLevelConfig";
 
@@ -25,5 +26,6 @@ export function LevelPage({ level, seed }: LevelPageProps) {
     );
   }
 
+  if (config.hyperbolic) return <HyperbolicGame config={config} level={level} seed={seed} />;
   return <MazeGame config={config} level={level} seed={seed} />;
 }

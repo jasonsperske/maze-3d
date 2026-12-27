@@ -12,6 +12,7 @@ import { WATER_DROP } from "../utils/pools";
 import { EYE_HEIGHT, type StackRuntime } from "../render/stackLayout";
 import { standing, stepFeet, wrapHeight } from "../utils/fall";
 import { ScreenFade } from "./ScreenFade";
+import { offerDoor, withdrawDoor } from "../utils/doorPrompt";
 
 interface FirstPersonControllerProps {
   maze: MazeCell[][];
@@ -40,6 +41,9 @@ const THUMBSTICK = "xr-standard-thumbstick";
 const FALL = { after: 3.2, over: 1.3 };
 const XR_FALL = { after: 0.15, over: 0.35 };
 const GRAVITY = 9.8;
+// How far a door can be opened from, and how far to either side of its middle
+const DOOR_REACH = 1.7;
+const DOOR_WIDTH = 1.1;
 const BODY = 0.3; // how close the player can get to a wall
 const SHOVE_SPEED = 3; // m/s, away from the face of a ledge just stepped off
 // Down a waterslide: how much of gravity gets through, and what the water takes back
@@ -54,8 +58,10 @@ function deadZone(value: number): number {
   return Math.sign(value) * scaled;
 }
 
-/** Seconds of walking in one frame, at most: half a metre, which is less than the depth of a door or a wall. */
+/** Seconds of walking in one frame, at most: half a metre, which is less than a wall keeps people away on both sides. */
 const LONGEST_STEP = 0.1;
+/** The same in metres on the plan. Where a level bends, they aren't the same metres. */
+const LONGEST_STRIDE = 0.5;
 
 export function FirstPersonController({
   maze,
@@ -98,7 +104,6 @@ export function FirstPersonController({
 
   const moveSpeed = 5;
   const currentPosition = useRef(position.clone());
-  const lastDoor = useRef<DoorPlacement | null>(null);
   const fall = useRef(standing());
   const fade = useRef(0);
   // Metres the player is standing below the deck, in a pool
@@ -334,53 +339,25 @@ export function FirstPersonController({
     return false;
   };
 
-  // Check for door collision by proximity to each door's wall plane. Checks
-  // perpendicular distance to the plane and lateral distance within the
-  // corridor so off-center players still trigger. Returns true while the player
-  // is inside a door volume, which stops movement.
-  const checkDoorCollision = (velocity: Vector3, playerPosition: Vector3): boolean => {
-    const TRIGGER_DEPTH = 1.0;
-
+  // The door in front of the player, if one is within arm's reach, is offered to
+  // them. It doesn't open until they say so.
+  const reachForDoor = (at: Vector3, lookX: number, lookZ: number) => {
+    let nearest: { door: DoorPlacement; angle: number; away: number } | null = null;
     for (const door of doors) {
       if (door.shut?.()) continue;
       if (stack && Math.abs(door.position.y - (currentPosition.current.y - 0.4)) > 1) continue;
-      const { normal } = door;
-      if (normal) {
-        const [dx, dz] = [playerPosition.x - door.position.x, playerPosition.z - door.position.z];
-        const out = dx * normal.x + dz * normal.z;
-        const closing = velocity.x * normal.x + velocity.z * normal.z;
-        if (Math.abs(out) >= TRIGGER_DEPTH || Math.abs(dx * normal.z - dz * normal.x) >= (door.reach ?? cellSize / 2)) continue;
-        if (closing * out >= 0 || (door.oneSided && out < 0)) continue;
-        if (onDoorCollision && lastDoor.current !== door) {
-          lastDoor.current = door;
-          const side = Math.sign(out);
-          onDoorCollision(door.position, Math.atan2(normal.x * side, normal.z * side), door.id);
-        }
-        return true;
-      }
-      const isEastWestDoor = door.axis === "x";
-      const toDoorX = door.position.x - playerPosition.x;
-      const toDoorZ = door.position.z - playerPosition.z;
-      const perpDist = Math.abs(isEastWestDoor ? toDoorX : toDoorZ);
-      const lateralDist = Math.abs(isEastWestDoor ? toDoorZ : toDoorX);
-      if (perpDist >= TRIGGER_DEPTH || lateralDist >= cellSize / 2) continue;
-
-      // Only trigger when moving toward the door, not away from it
-      const movingToward = isEastWestDoor ? velocity.x * toDoorX > 0 : velocity.z * toDoorZ > 0;
-      if (!movingToward) continue;
-
-      if (onDoorCollision && lastDoor.current !== door) {
-        lastDoor.current = door;
-        const wallNormalAngle = isEastWestDoor
-          ? (velocity.x < 0 ? Math.PI / 2 : -Math.PI / 2)
-          : (velocity.z < 0 ? 0 : Math.PI);
-        onDoorCollision(door.position, wallNormalAngle, door.id);
-      }
-      return true;
+      const { x, z } = door.normal ?? (door.axis === "x" ? { x: 1, z: 0 } : { x: 0, z: 1 });
+      const [dx, dz] = [at.x - door.position.x, at.z - door.position.z];
+      const out = dx * x + dz * z;
+      const side = Math.sign(out) || 1;
+      if (Math.abs(out) >= DOOR_REACH || Math.abs(dx * z - dz * x) >= Math.min(door.reach ?? DOOR_WIDTH, DOOR_WIDTH)) continue;
+      // Behind them, or only there from the other side
+      if ((lookX * x + lookZ * z) * side > -0.3 || (door.oneSided && out < 0)) continue;
+      if (!nearest || Math.abs(out) < nearest.away) nearest = { door, angle: Math.atan2(x * side, z * side), away: Math.abs(out) };
     }
-
-    lastDoor.current = null; // Reset when not near any door
-    return false;
+    if (!nearest) return withdrawDoor();
+    const { door, angle } = nearest;
+    offerDoor(door, () => onDoorCollision?.(door.position, angle, door.id));
   };
 
   // Stand on, climb or fall past whatever is under (x, z), and return the new
@@ -579,6 +556,7 @@ export function FirstPersonController({
     // they do anywhere else. No being thrown about, and the horizon stays level.
     board(headWorld.x, headWorld.z, camera.matrix.elements[13]);
     if (ride.current) {
+      withdrawDoor();
       const r = ride.current;
       const { x, z } = r;
       const { turn, seated, bottom } = glide(r, delta, yaw, 0);
@@ -643,36 +621,35 @@ export function FirstPersonController({
       if (velocity.lengthSq() > 1) velocity.normalize();
       velocity.multiplyScalar(XR_MOVE_SPEED * drag() * delta);
       if (curve) [velocity.x, velocity.z] = curve.unbend(headWorld.x, headWorld.z, velocity.x, velocity.z);
+      velocity.clampLength(0, LONGEST_STRIDE);
       carry(delta, velocity);
 
-      if (!checkDoorCollision(velocity, headWorld)) {
-        if (stack) {
-          const [x, z] = stack.move(headWorld.x, headWorld.z, velocity.x, velocity.z, currentPosition.current.y - EYE_HEIGHT);
-          origin.position.x += x - headWorld.x;
-          origin.position.z += z - headWorld.z;
-          headWorld.x = x;
-          headWorld.z = z;
-          velocity.set(0, 0, 0);
-        }
-        testPosition.copy(headWorld);
-        testPosition.x += velocity.x;
-        if (!checkCollision(testPosition, headWorld)) {
-          origin.position.x += velocity.x;
-          headWorld.x = testPosition.x;
-        }
-        testPosition.copy(headWorld);
-        testPosition.z += velocity.z;
-        if (!checkCollision(testPosition, headWorld)) {
-          origin.position.z += velocity.z;
-          headWorld.z = testPosition.z;
-        }
-        const [bx, bz] = bend(headWorld.x, headWorld.z);
-        origin.position.x += bx - headWorld.x;
-        origin.position.z += bz - headWorld.z;
-        headWorld.x = bx;
-        headWorld.z = bz;
-        origin.updateMatrixWorld();
+      if (stack) {
+        const [x, z] = stack.move(headWorld.x, headWorld.z, velocity.x, velocity.z, currentPosition.current.y - EYE_HEIGHT);
+        origin.position.x += x - headWorld.x;
+        origin.position.z += z - headWorld.z;
+        headWorld.x = x;
+        headWorld.z = z;
+        velocity.set(0, 0, 0);
       }
+      testPosition.copy(headWorld);
+      testPosition.x += velocity.x;
+      if (!checkCollision(testPosition, headWorld)) {
+        origin.position.x += velocity.x;
+        headWorld.x = testPosition.x;
+      }
+      testPosition.copy(headWorld);
+      testPosition.z += velocity.z;
+      if (!checkCollision(testPosition, headWorld)) {
+        origin.position.z += velocity.z;
+        headWorld.z = testPosition.z;
+      }
+      const [bx, bz] = bend(headWorld.x, headWorld.z);
+      origin.position.x += bx - headWorld.x;
+      origin.position.z += bz - headWorld.z;
+      headWorld.x = bx;
+      headWorld.z = bz;
+      origin.updateMatrixWorld();
     }
 
     if (stack) {
@@ -740,6 +717,8 @@ export function FirstPersonController({
     currentPosition.current.x = headWorld.x;
     currentPosition.current.z = headWorld.z;
     onPositionChange(currentPosition.current);
+    const [lookX, lookZ] = curve ? curve.unbend(headWorld.x, headWorld.z, forward.x, forward.z) : [forward.x, forward.z];
+    reachForDoor(headWorld, lookX, lookZ);
 
     euler.current.set(0, yaw, 0);
     if (onRotationChange) {
@@ -856,6 +835,7 @@ export function FirstPersonController({
     }
 
     if (slideDown(delta)) {
+      withdrawDoor();
       camera.position.copy(currentPosition.current);
       onPositionChange(currentPosition.current);
       return;
@@ -886,9 +866,8 @@ export function FirstPersonController({
       if (curve) {
         const { x, z } = currentPosition.current;
         [velocity.x, velocity.z] = curve.unbend(x, z, velocity.x, velocity.z);
+        velocity.clampLength(0, LONGEST_STRIDE);
       }
-
-      if (checkDoorCollision(velocity, currentPosition.current)) return; // Stop movement while in door volume
     }
 
     carry(delta, velocity);
@@ -938,6 +917,9 @@ export function FirstPersonController({
       camera.position.y += layout.sway * 0.008 * Math.sin(t * 7.1);
     }
     onPositionChange(currentPosition.current);
+    const { x, z } = currentPosition.current;
+    const [lookX, lookZ] = curve ? curve.unbend(x, z, direction.x, direction.z) : [direction.x, direction.z];
+    reachForDoor(currentPosition.current, lookX, lookZ);
   });
 
   // The rig the XR camera hangs off. Inert outside a session.
