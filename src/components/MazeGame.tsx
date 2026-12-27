@@ -11,7 +11,7 @@ import { FlashlightContext } from "../hooks/useFlashlight";
 import { buildMazeLayout } from "../render/mazeLayout";
 import { makeSeededRandom } from "../utils/seededRandom";
 import { storeMazeData, listMazeDoors, numberOf, wallOf } from "../utils/doorUtils";
-import { countDoor, readTally } from "../utils/doorTally";
+import { countArrival, countDoor, readTally } from "../utils/doorTally";
 import { apiDoorCollision } from "../handlers/apiDoorCollision";
 import { type DoorCollisionContext } from "../handlers/types";
 import { type LevelConfig } from "../types/LevelConfig";
@@ -366,6 +366,8 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
   }, []);
   const tally = useMemo(() => {
     void visit;
+    // First, so that the stroke is there by the time they turn round
+    countArrival(seed, doorList);
     const counts = readTally(seed);
     const walls = new Map(doorList.flatMap((d) => (counts[d.id] ? [[[...wallOf(d), d.storey ?? 0].join(), counts[d.id]] as const] : [])));
     return (axis: "x" | "z", line: number, along: number, storey = 0) => walls.get([axis, line, along, storey].join()) ?? 0;
