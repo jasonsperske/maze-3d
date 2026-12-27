@@ -57,6 +57,8 @@ export interface MazeLayout {
   doors: DoorPlacement[];
   /** How often the player has been through the door in a wall. */
   tally?(axis: Axis, line: number, along: number, storey?: number): number;
+  /** The floor it last opened from, if they came in by it. */
+  origin?(axis: Axis, line: number, along: number, storey?: number): string | undefined;
   pillars: Pillar[];
   /** Height of the ceiling over a cell. */
   ceilingAt(x: number, z: number): number;

@@ -54,6 +54,9 @@ export class GeometryBuffer {
   private layout: MazeLayout;
   private atlas: LightmapAtlas;
 
+  /** Boxes too thin to have sides: draw just the one that faces this way. */
+  only: V3 | null = null;
+
   constructor(layout: MazeLayout, atlas: LightmapAtlas) {
     this.layout = layout;
     this.atlas = atlas;
@@ -102,7 +105,8 @@ export class GeometryBuffer {
   box(min: V3, max: V3, style: PropStyle, lightNormal?: V3) {
     const [x0, y0, z0] = min;
     const [x1, y1, z1] = max;
-    const q = (c: [V3, V3, V3, V3], n: V3) => this.quad(c, n, style, undefined, lightNormal ?? n);
+    const { only } = this;
+    const q = (c: [V3, V3, V3, V3], n: V3) => (!only || n.every((v, i) => v === only[i])) && this.quad(c, n, style, undefined, lightNormal ?? n);
     q([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], [0, 0, 1]);
     q([[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]], [0, 0, -1]);
     q([[x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]], [1, 0, 0]);

@@ -1,4 +1,4 @@
-import { strokes, tallySeed } from "./chalk";
+import { lettering, nameHeight, strokes, tallySeed } from "./chalk";
 import { type GeometryBuffer, type PropStyle } from "./geometryBuffer";
 import { HALF_THICKNESS, style } from "./wallDecor";
 import { type MazeLayout, type WallSegment } from "./mazeLayout";
@@ -116,6 +116,10 @@ export function drawWalls(
         for (const [p, q] of strokes(layout.tally?.(axis, line, along) ?? 0, tallySeed(axis, line, along))) {
           const on = ([x, y]: [number, number]): V2 => [mid + flip * x, Math.min(1.4, doorTop * 0.62) + y];
           marker.line(on(p), on(q), RED, 0.012, 0);
+        }
+        for (const [p, q] of lettering(layout.origin?.(axis, line, along) ?? "", tallySeed(axis, line, along))) {
+          const on = ([x, y]: [number, number]): V2 => [mid + flip * x, nameHeight(doorTop) + y];
+          marker.line(on(p), on(q), RED, 0.009, 0);
         }
       } else if (axis === "z" ? side > 0 : side < 0 && random() < 0.4) {
         // Hatching stands in for shade
