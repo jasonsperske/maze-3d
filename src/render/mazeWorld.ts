@@ -2,12 +2,15 @@ import * as THREE from "three";
 import { type LevelConfig, type TextureSpec, type NormalMapSpec } from "../types/LevelConfig";
 import { type LightFixture } from "../utils/lightPlacement";
 import { loadNormalMapFromSpec, loadTextureFromSpec } from "../utils/textureLoader";
-import { Bell, ringBell } from "./bell";
+import { Bell, Shy, ringBell } from "./bell";
+import { makeContactShadows } from "./contactShadows";
+import { letter, makeLitMaterial } from "./lettering";
 import { fixtureLight } from "./fixtures";
 import { LightmapBaker, type BakeSurface } from "./lightmapBaker";
 import { buildMazeGeometry } from "./mazeGeometry";
 import { type MazeLayout } from "./mazeLayout";
 import { makeFixtureTexture, makeMazeMaterial, makeWorldUniforms, type WorldUniforms } from "./mazeMaterial";
+import { type Moment } from "./live";
 import { makeSky } from "./sky";
 import { buildStackGeometry } from "./stackGeometry";
 import { makeWaterTextures } from "./water";
@@ -45,9 +48,19 @@ export class MazeWorld {
   private compiling: Promise<void> | null = null;
   private compiled = false;
   private water: MazeLayout["water"];
+  private bend: MazeLayout["bend"];
+  /** Where the camera is on the plan. */
+  private eye = new THREE.Vector3();
   private lastEye: THREE.Vector3 | null = null;
   /** Multi-storey levels: every copy of every block, with the height of its middle. */
   private bell: Bell | null = null;
+  private shy: Shy | null = null;
+  /** Moves whatever moves. */
+  private live?: (now: Moment) => void;
+  /** The light in the model, and how to work out where to put it. */
+  private mote: { mesh: THREE.Mesh; at(eye: THREE.Vector3): void } | null = null;
+  /** Things that light themselves, and have to be faded up by hand. */
+  private lit: Array<{ material: THREE.MeshBasicMaterial; color: THREE.Color }> = [];
   private restless: MazeLayout["restless"];
   /** One mesh for each restless site. */
   private partitions: THREE.Mesh[] = [];
@@ -129,8 +142,9 @@ export class MazeWorld {
         layout.stack ? undefined : layout.floorAt(f.cell.x, f.cell.z)
       ))
       .filter((l) => l !== null)
-      .concat(layout.stack?.lights ?? []);
+      .concat(layout.stack?.lights ?? [], layout.props?.pieces.flatMap((p) => p.lights) ?? []);
     this.water = layout.water;
+    this.bend = layout.bend;
     const water = makeWaterTextures(layout.water, config.pools?.color ?? "#74e0e0", config.pools?.murk);
     if (water) this.disposables.push(water);
     this.baker = new LightmapBaker(
@@ -156,6 +170,11 @@ export class MazeWorld {
       this.uniforms.uBell = { value: this.bell.texture };
       this.disposables.push(this.bell.texture);
     }
+    if (config.shy && !layout.stack && !this.bell) {
+      this.shy = new Shy(layout, config.shy);
+      this.uniforms.uBell = { value: this.shy.texture };
+      this.disposables.push(this.shy.texture);
+    }
     const macro = this.uniforms.uMacro.value as THREE.Texture;
     const fixtureTexture = makeFixtureTexture(layout, fixtures);
     const white = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
@@ -166,7 +185,7 @@ export class MazeWorld {
     const { stack } = layout;
     const storeys = stack !== undefined;
     const relief = layout.relief !== undefined;
-    const extras = { bell: this.bell !== null, ink: config.ink !== undefined };
+    const extras = { bell: this.bell !== null || this.shy !== null, ink: config.ink !== undefined, negative: config.negative, bend: layout.bend !== undefined };
 
     // Created first on purpose: three draws opaque objects in material order,
     // and walls hide most of the floor and ceiling behind them.
@@ -293,7 +312,7 @@ export class MazeWorld {
     add(geometry.floor, floorMaterial, false);
     if (geometry.ceiling) add(geometry.ceiling, ceilingMaterial, false);
     if (config.sky) {
-      const sky = makeSky(config.sky.color, this.uniforms.uFade);
+      const sky = makeSky(config.sky, this.uniforms.uFade);
       this.group.add(sky);
       this.disposables.push(sky.geometry, sky.material as THREE.Material);
     }
@@ -311,6 +330,68 @@ export class MazeWorld {
       add(geometry.water, waterMaterial, false);
     }
     if (geometry.pictures && pictureMaterial) add(geometry.pictures, pictureMaterial, false);
+    if (geometry.labels.length) {
+      const { texture, lit, plain } = letter(layout, this.baker.atlas, geometry.labels);
+      this.disposables.push(texture);
+      if (lit) {
+        const material = makeLitMaterial(texture);
+        this.lit.push({ material, color: new THREE.Color().setScalar(config.negative ? 0 : 1.25) });
+        this.disposables.push(material);
+        add(lit, material, false);
+      }
+      if (plain) {
+        const material = makeMazeMaterial({ kind: "picture", map: texture, roughness: 0.7, uniforms, relief, ...extras });
+        this.disposables.push(material);
+        add(plain, material, false);
+      }
+    }
+    const shadows = !config.negative && !config.pools && makeContactShadows(layout, this.baker.atlas);
+    if (shadows) {
+      this.group.add(shadows);
+      this.disposables.push(shadows.geometry, shadows.material as THREE.Material);
+    }
+    this.live = layout.live?.build({
+      layout, atlas: this.baker.atlas, material: propMaterial, group: this.group, fade: this.uniforms.uFade,
+      own: (thing) => {
+        this.disposables.push(thing);
+        return thing;
+      },
+    });
+    if (config.model) {
+      const { x, z, y, scale } = config.model;
+      const [wx, wz] = layout.bend?.point(x, z) ?? [x, z];
+      const model = new THREE.Group();
+      const small = { uniforms, relief, ...extras, miniature: true };
+      const [walls, props, floor] = [
+        makeMazeMaterial({ kind: "surface", map: surfaces.wall.map, detail: surfaces.wall.detail, roughness: config.wallRoughness, ...small }),
+        makeMazeMaterial({ kind: "props", ...small }),
+        makeMazeMaterial({ kind: "surface", map: surfaces.floor.map, detail: surfaces.floor.detail, roughness: floorRoughness, ...small }),
+      ];
+      this.disposables.push(walls, props, floor);
+      // The same walls, the same furniture, and no roof on
+      for (const [parts, material] of [[geometry.walls, walls], [geometry.props, props], [[geometry.floor], floor]] as const) {
+        for (const g of parts) {
+          const mesh = new THREE.Mesh(g, material);
+          mesh.receiveShadow = true;
+          model.add(mesh);
+        }
+      }
+      const [mx, mz] = layout.bend?.point((layout.nx * layout.cellSize) / 2, (layout.nz * layout.cellSize) / 2) ?? [layout.nx * 2, layout.nz * 2];
+      model.scale.setScalar(1 / scale);
+      model.position.set(wx - mx / scale, y, wz - mz / scale);
+      this.group.add(model);
+      const glow = new THREE.MeshBasicMaterial({ color: "#ffd08a" });
+      this.lit.push({ material: glow, color: new THREE.Color("#ff9a3a").multiplyScalar(6) });
+      const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.017, 12, 8), glow);
+      const lamp = new THREE.PointLight("#ff9a4a", 0.12, 0.7, 2);
+      mesh.add(lamp);
+      this.group.add(mesh);
+      this.disposables.push(glow, mesh.geometry);
+      this.mote = {
+        mesh,
+        at: (eye) => mesh.position.set(model.position.x + eye.x / scale, y + 1.5 / scale, model.position.z + eye.z / scale),
+      };
+    }
   }
 
   /** Continues the bake, then fades the lights up and keeps the tubes flickering. */
@@ -330,11 +411,27 @@ export class MazeWorld {
       mesh.castShadow = distance < shadowRange;
     }
     this.time += Math.min(delta, 0.1);
-    if (this.bell?.update(this.time, camera.position)) ringBell();
+    this.uniforms.uTime.value = this.time;
+    this.locate(camera);
+    if (this.bell?.update(this.time, this.eye)) ringBell();
     if (this.restless) this.rearrange(this.restless, camera, delta);
-    if (this.water) this.stir(this.water, camera.position, Math.max(delta, 1e-3));
+    if (this.water) this.stir(this.water, this.eye, Math.max(delta, 1e-3));
+    this.shy?.update(this.time, Math.min(delta, 0.1), this.eye);
+    this.live?.({ time: this.time, delta: Math.min(delta, 0.1), eye: this.eye, facing: camera.getWorldDirection(this.facing) });
+    this.mote?.at(camera.getWorldPosition(this.facing));
+    for (const { material, color } of this.lit) material.color.copy(color).multiplyScalar(this.uniforms.uFade.value);
     this.uniforms.uFade.value = THREE.MathUtils.smoothstep(this.time, 0.1, FADE_SECONDS);
     this.uniforms.uFlick.value.set(flicker(this.time, 0), flicker(this.time, 37.7));
+  }
+
+  private locate(camera: THREE.Camera) {
+    const { eye, bend } = this;
+    camera.getWorldPosition(eye);
+    if (!bend) return;
+    [eye.x, eye.z] = bend.plan(eye.x, eye.z);
+    this.uniforms.uEye.value.copy(eye);
+    const [a, b] = [bend.unbend(eye.x, eye.z, 1, 0), bend.unbend(eye.x, eye.z, 0, 1)];
+    this.uniforms.uUnbend.value.set(a[0], b[0], a[1], b[1]);
   }
 
   /** Move the partitions about behind the player's back. */
@@ -343,14 +440,14 @@ export class MazeWorld {
     if (this.sinceMove < restless.every) return;
     this.sinceMove = 0;
     camera.getWorldDirection(this.facing);
-    if (restless.shuffle(camera.position, this.facing)) {
+    if (this.bend) [this.facing.x, this.facing.z] = this.bend.unbend(this.eye.x, this.eye.z, this.facing.x, this.facing.z);
+    if (restless.shuffle(this.eye, this.facing)) {
       restless.sites.forEach((site, i) => (this.partitions[i].visible = site.up));
     }
   }
 
   /** Rings spread from the player while they move through a pool, and die down after. */
   private stir(water: NonNullable<MazeLayout["water"]>, eye: THREE.Vector3, delta: number) {
-    this.uniforms.uTime.value = this.time;
     const last = (this.lastEye ??= eye.clone());
     const speed = Math.hypot(eye.x - last.x, eye.z - last.z) / delta;
     last.copy(eye);

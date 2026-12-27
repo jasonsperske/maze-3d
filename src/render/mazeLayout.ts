@@ -6,10 +6,14 @@ import { type CeilingMap } from "../utils/chambers";
 import { type Relief } from "../utils/relief";
 import { TUNNEL, tunnelOffset, type TunnelCode } from "../utils/tunnels";
 import { type Slide } from "../utils/slides";
+import { type Bend } from "../utils/bend";
+import { type Floorplan } from "../utils/floorplan";
 import { type Restless } from "../utils/restless";
 import { type WaterMap } from "../utils/pools";
 import { makeSeededRandom } from "../utils/seededRandom";
 import { type StackRuntime } from "./stackLayout";
+import { type PropMap } from "./props";
+import { type Live } from "./live";
 
 export type Axis = "x" | "z";
 
@@ -35,6 +39,10 @@ export interface DoorPlacement {
   oneSided?: boolean;
   /** How far either side of its middle counts as being at the door. */
   reach?: number;
+  /** For a way out that isn't always there. */
+  shut?(): boolean;
+  /** Which door on the list it counts as, if not the one at its position. */
+  id?: string;
 }
 
 export interface MazeLayout {
@@ -66,6 +74,24 @@ export interface MazeLayout {
   restless?: Restless;
   /** There is no ceiling: `ceilingAt` is only how high things are built. */
   sky?: boolean;
+  /** Cells nobody will ever see the inside of. */
+  hidden?(x: number, z: number): boolean;
+  /** Cells with no floor, which something else fills. */
+  pit?(x: number, z: number): boolean;
+  /** Colours to multiply a cell's walls, floor and ceiling by. */
+  tintAt?(x: number, z: number): readonly [string, string, string] | undefined;
+  /** Faces of walls with something built onto them, keyed as `props.faces` is. */
+  fronts?: Set<string>;
+  /** Things standing about on the floor. */
+  props?: PropMap;
+  /** Whatever moves by itself. */
+  live?: Live;
+  /** Metres the player has to keep their head down by, everywhere. */
+  stoop?: number;
+  /** How much the floor moves underfoot. */
+  sway?: number;
+  /** Where the plan ends up in the world, if that isn't simply where it says. */
+  bend?: Bend;
   /** Set on multi-storey levels, where `segments` and the heights above don't apply. */
   stack?: StackRuntime;
 }
@@ -91,7 +117,8 @@ export function buildMazeLayout(
   explicitDoors?: Map<string, string>,
   ceilings?: CeilingMap,
   arches?: Set<string>,
-  relief?: Relief
+  relief?: Relief,
+  plan?: Floorplan
 ): MazeLayout {
   const nx = maze.length;
   const nz = maze[0].length;
@@ -103,7 +130,8 @@ export function buildMazeLayout(
   const visit = (x: number, z: number, direction: Direction) => {
     const place = `${x},${z},${direction}`;
     let hasDoor = explicitDoors ? explicitDoors.has(place) : random() < config.doorFrequency;
-    if (relief) hasDoor = (hasDoor && !relief.doors.never.has(place)) || relief.doors.always.has(place);
+    const rules = plan?.rules ?? relief?.doors;
+    if (rules) hasDoor = (hasDoor && !rules.never.has(place)) || rules.always.has(place);
     const isHalf =
       !hasDoor &&
       !explicitDoors &&
@@ -149,8 +177,8 @@ export function buildMazeLayout(
   openings(arches ?? [], "arch");
   openings(relief?.mouths ?? [], "tunnel");
 
-  const list = [...segments.values()];
-  const doors = list
+  const whole = [...segments.values()];
+  const doors = whole
     .filter((s) => s.kind === "door")
     .map((s): DoorPlacement => {
       const line = s.line * cellSize;
@@ -164,6 +192,14 @@ export function buildMazeLayout(
         },
       };
     });
+
+  // Still there to walk into, but there is nothing to see
+  for (const k of plan?.unseen ?? []) segments.delete(k);
+  const list = plan ? [...segments.values()] : whole;
+  const tints = new Map(Object.entries(config.plan?.tints ?? {}).map(([region, colors]) => {
+    const [wall, floor = wall, ceiling = "#ffffff"] = colors.split(",");
+    return [region, [wall, floor, ceiling] as const];
+  }));
 
   const cell = (x: number, z: number) => Math.min(nx - 1, Math.max(0, x)) * nz + Math.min(nz - 1, Math.max(0, z));
 
@@ -179,6 +215,8 @@ export function buildMazeLayout(
     cavernAt: (x, z) => relief !== undefined && relief.hollow[cell(x, z)] === 1,
     relief,
     sky: config.sky !== undefined,
+    hidden: plan && ((x, z) => plan.region(x, z) === "#"),
+    tintAt: plan && tints.size ? (x, z) => tints.get(plan.region(x, z)) : undefined,
     segments: list,
     doors,
     pillars,

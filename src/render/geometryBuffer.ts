@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { type Placement } from "../utils/warp";
+import { cutToBend } from "../utils/bend";
 import { type MazeLayout } from "./mazeLayout";
 import { lightmapUV, type LightmapAtlas } from "./lightmapAtlas";
 
@@ -35,6 +36,11 @@ export class GeometryBuffer {
    * in. With this set it is moved instead, and keeps its shape.
    */
   placement: Placement | null = null;
+  /** On levels that bend: turn what is added next about this point, and keep its shape. */
+  rigid: [number, number] | null = null;
+  private pivots: Array<[number, number]> = [];
+  /** Which pivot each vertex goes with, or -1. */
+  private pivot: number[] = [];
 
   private position: number[] = [];
   private normal: number[] = [];
@@ -125,6 +131,7 @@ export class GeometryBuffer {
 
   build(): THREE.BufferGeometry {
     const g = new THREE.BufferGeometry();
+    if (this.layout.bend) this.follow(g);
     const attribute = (name: string, data: number[], size: number) =>
       g.setAttribute(name, new THREE.BufferAttribute(new Float32Array(data), size));
     attribute("position", this.position, 3);
@@ -139,6 +146,25 @@ export class GeometryBuffer {
     return g;
   }
 
+  /** Bend everything, and note where on the plan it came from. */
+  private follow(g: THREE.BufferGeometry) {
+    const bend = this.layout.bend!;
+    const streams = [[this.position, 3], [this.normal, 3], [this.uv, 2], [this.lightUv, 2], [this.color, 3], [this.pbr, 4], [this.pivot, 1]]
+      .map(([data, size]) => ({ data, size }) as { data: number[]; size: number });
+    this.index = cutToBend({ streams, index: this.index }, (v) => this.pivot[v] >= 0);
+    const plan = new Float32Array(this.position);
+    const carriers = this.pivots.map(([x, z]) => bend.carry(x, z));
+    for (let i = 0; i < this.position.length; i += 3) {
+      const [x, z] = [plan[i], plan[i + 2]];
+      const n: V3 = [this.normal[i], this.normal[i + 1], this.normal[i + 2]];
+      const carrier = carriers[this.pivot[i / 3]];
+      [this.position[i], this.position[i + 2]] = carrier ? carrier.point(x, z) : bend.point(x, z);
+      if (carrier) [this.normal[i], this.normal[i + 2]] = carrier.direction(n[0], n[2]);
+      else [this.normal[i], this.normal[i + 1], this.normal[i + 2]] = bend.normal(x, z, n);
+    }
+    g.setAttribute("plan", new THREE.BufferAttribute(plan, 3));
+  }
+
   private get warp() {
     return this.layout.stack?.warp;
   }
@@ -146,11 +172,11 @@ export class GeometryBuffer {
   /** A plan-space normal as it ends up in the world. */
   private turn(n: V3, x: number, z: number): V3 {
     const { warp, placement } = this;
-    if (!warp) return n;
     if (placement) {
       const [a, b] = placement.direction(n[0], n[2]);
       return [a, n[1], b];
     }
+    if (!warp) return n;
     const [xx, zx, xz, zz] = warp.jacobian(x, z);
     const det = xx * zz - xz * zx;
     const [a, b] = [(zz * n[0] - zx * n[2]) / det, (xx * n[2] - xz * n[0]) / det];
@@ -164,7 +190,14 @@ export class GeometryBuffer {
       const [wx, wz] = placement ? placement.point(x, z) : warp.point(x, z);
       this.position.push(wx, y, wz);
       if (placement && !this.anchor) [x, z] = warp.plan(wx, wz);
-    } else this.position.push(x, y, z);
+    } else {
+      if (placement) [x, z] = placement.point(x, z);
+      this.position.push(x, y, z);
+      if (this.layout.bend) {
+        if (this.rigid && this.pivots[this.pivots.length - 1] !== this.rigid) this.pivots.push(this.rigid);
+        this.pivot.push(this.rigid ? this.pivots.length - 1 : -1);
+      }
+    }
     this.normal.push(...n);
     if (from) [x, y, z] = from;
     this.uv.push(u, v);

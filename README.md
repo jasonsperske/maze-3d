@@ -180,6 +180,7 @@ you start are always dry. Every chamber gets a pool of its own as well.
 | `deepDepth` | [min, max] | `[4.5, 4.5]` | Metres, for the deep ones |
 | `lit` | 0–1 | `0` | How often a pool has lamps in its sides. Likelier where `darkness` has put out the ceiling lights |
 | `floods` | integer | `6` | Stretches of floor under ankle-deep water, walls and all |
+| `everywhere` | boolean | `false` | Ankle-deep all over, except at the doors |
 | `color` | CSS color | `#74e0e0` | What the water does to white light |
 
 The basins are lined with `wallTexture`, so give it something you would tile a
@@ -290,7 +291,7 @@ material drawn on the GPU at load, with matching bumps and roughness.
 
 | Field | Description |
 |---|---|
-| `material` | `wallpaper`, `damask`, `carpet`, `ceiling-tile`, `planks`, `brick`, `flagstone`, `plaster`, `tile`, `concrete`, `slate`, `popcorn`, `ceramic` |
+| `material` | `wallpaper`, `damask`, `carpet`, `ceiling-tile`, `planks`, `brick`, `flagstone`, `plaster`, `tile`, `concrete`, `slate`, `popcorn`, `ceramic`, `grass`, `paper`, `hedge`, `snow` |
 | `colors` | Base, secondary (ink, second board, bare substrate), stain (mortar for brick and flagstone) |
 | `tileSize` | Metres per repeat. On walls, use the wall height so grime settles at the skirting |
 | `cells` | Motifs, boards or tiles per repeat |
@@ -309,7 +310,7 @@ with `floorRoughness` below `0.75` also picks up reflections. The older `noise`,
 | `doorNumbers` | boolean | `false` | Brass numbers on the doors. `letMeOutOfHere()` lists them |
 | `restless` | object | — | `{ "share": 0.3, "every": 2.5 }` — walls that move, see below |
 | `bell` | object | — | `{ "every": 75, "dark": 25 }` — seconds from one bell to the next, and how long the lights stay out. The bell is silent until the page has been clicked on |
-| `sky` | object | — | `{ "color": "#101a30" }` — night instead of a ceiling. Walls become fences half of `wallHeight` tall, except where there is a door |
+| `sky` | object | — | `{ "color": "#101a30" }` — night instead of a ceiling. Walls become fences half of `wallHeight` tall, except where there is a door. The stars hang in rows; `"scattered": true` lets go of them, and `"stars": 0` is an overcast night |
 | `ink` | object | — | `{ "corrections": 0.06 }` — drawn instead of lit. The corrections are walls that have been crossed out, and you can walk through them |
 
 `"lightStyle": "porch"` puts a lamp beside every door and nowhere else, and `pools`
@@ -321,6 +322,82 @@ moves if it would cut part of the maze off. The map that `secretToEverybody()`
 prints leaves these walls out, because it would be wrong by the time you read it.
 
 `restless`, `sky` and `ink` don't work together with `layers`, `tiers` or `chambers`.
+
+More things that turned out to be true of one place or another:
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `doorSigns` | object | — | `{ "text": ["GATE %"], "color": "#f2b91c", "ink": "#17191c", "lit": 0.85 }` — a sign over every door. `%` is any number |
+| `ajar` | boolean | `false` | One door is always open a little, and there is a light on behind it |
+| `glassBlocks` / `trainWindows` | 0–1 | `0` | Chance that a plain wall has glass blocks in it with something bright behind, or a window with the night going past |
+| `stoop` | metres | — | How far you have to keep your head down |
+| `joists` | object | — | `{ "every": 0.6, "depth": 0.17, "color": "#7d6548" }` — bare timber under the ceiling |
+| `sway` | number | `0` | The floor moves underfoot. Not in a headset |
+| `shy` | metres | — | Lights that go out when you get this close, and come back when you have gone |
+| `negative` | boolean | `false` | Lamps cast darkness, and so does the flashlight |
+| `snow` | object | — | `{ "amount": 1, "footprints": true }` — some of the footprints are ahead of you |
+| `queue` | object | — | `{ "every": 45 }` — seconds between numbers on any `ticket-display`. The tickets in any `ticket-machine` are always one more |
+| `train` | object | — | `{ "line": 9, "from": 5, "to": 17, "every": 58 }` — it stops along the north edge of a platform. Doors on that edge only open while it is there |
+| `elevator` | object | — | `{ "cars": [[4, 8], [14, 8]], "names": ["L", "5"] }` — the cells it can be in. It is the same car |
+| `loop` | object | — | `wrap: { "from": 12, "to": 32 }` brings you round to where you were along z. `rooms` are the corners of 9 by 9 copies of a room, and any can come after any other; those in `out` turn up once you have been through `after` of them |
+| `model` | object | — | `{ "x": 26, "z": 25, "y": 0.93, "scale": 32 }` — the level itself, that many times smaller, with a light where you are |
+| `sounds` | list | — | `pool`, `cough`, `tumble`, `hum`, `rails`, `wind`, `tannoy`. Silent until the page has been clicked on |
+
+`pictures` takes `"crowded": true`, for up to four on a wall, and `layers` takes a `railColor`.
+
+### Levels that bend
+
+```json
+"bend": { "curve": 0.5, "length": 46, "uneven": 0.3 }
+```
+
+Hallways curve, and no two are the same width. It is all still square underneath: doors
+and saved positions are where they would be on the plan.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `curve` | number | `0.35` | How far a hallway leans at its steepest, in metres per metre |
+| `length` | metres | `30` | From one bend to the next |
+| `uneven` | 0–1 | `0.2` | How much hallways vary in width |
+| `scale` | [x, z] | `[1, 1]` | Stretches everything. `[0.42, 1]` is a corridor on a train |
+| `period` | cells | — | The bends come round again, for a level that does |
+| `still` | [x, z, w, d] | — | Cells where nothing bends |
+
+It has no effect together with `layers`, `tiers`, `tunnels` or `slides`.
+
+### Levels with things left in them
+
+```json
+"props": { "walls": 0.5, "middles": 0.26, "kinds": { "beam-seats": 7, "suitcase": 3, "payphone": 1.2 } }
+```
+
+`kinds` is how common each is next to the others. `walls` and `middles` are how often a
+stretch of wall, or the middle of a cell, has anything. Things collect in some parts of a
+level and not in others, and you can't walk through them. `colors` and `woodColor` are what
+they come in. `place` puts something somewhere in particular: `["armchair", 45, 53, 25, 0.4]`
+is what, x and z in metres, degrees, and a number from 0 to 1 that makes it differ from the
+others. Not with `layers`.
+
+What has been seen so far: `advert`, `armchair`, `ashtray-stand`, `back-to-back`, `backdrop`, `basket`, `beam-seats`, `bed`, `bench`, `bin`, `bins`, `birdbath`, `book-cart`, `bookcase`, `bricks`, `cable-drum`, `card-catalogue`, `cartons`, `check-in`, `clock`, `costume-rack`, `crash-cart`, `curtain`, `desk`, `dining`, `extinguisher`, `facing-chair`, `flat-pack`, `flight-board`, `fold-seat`, `folding-table`, `gallery-bench`, `garden-bench`, `ghost-light`, `globe-lamp`, `gnome`, `guard-chair`, `hair-dryer`, `handrail`, `housekeeping-cart`, `hvac-unit`, `ice-machine`, `insulation`, `kitchen-units`, `leaning-canvas`, `locker-bench`, `low-shelves`, `luggage-cart`, `magazine-table`, `mailbox`, `make-up-table`, `map-board`, `model-table`, `nightstand`, `paint-tins`, `patio-chair`, `payphone`, `pipes`, `plant`, `plinth`, `price-tag`, `rack-island`, `racks`, `reading-table`, `recliner`, `rope-barrier`, `rug`, `sand-bags`, `scenery-flat`, `shrub`, `sinks`, `sled`, `snow-drift`, `snowman`, `sofa`, `stage-lamp`, `stone-urn`, `stray-chair`, `suitcase`, `television`, `theatre-row`, `ticket-display`, `ticket-machine`, `topiary`, `torchiere`, `towel-bin`, `trunk`, `vase`, `vending`, `waiting-chairs`, `wall-shelves`, `wardrobe`, `washers`, `water-cooler`, `wet-floor`, `wheelbarrow`, `wheelchair`.
+
+### Levels with a floor plan
+
+```json
+"plan": { "rows": ["AAA", "ABA", "AAA"], "at": [3, 3], "gaps": ["AB"], "heights": { "B": 4.4 } }
+```
+
+One letter to a cell, laid over the maze. `#` is nothing at all, and `.` is whatever was there.
+
+| Field | Description |
+|---|---|
+| `rows` / `at` | The letters, and the cell the first of them is in |
+| `open` / `gaps` / `unseen` | Pairs of letters with no wall between them, with one way through (`"AB3"`: three), or with no way through and nothing to show for it |
+| `loose` | Letters that keep the walls that were in them |
+| `doors` | `"x,z,side"`: the only doors outside the loose parts |
+| `heights` / `dark` / `tints` | By letter: the ceiling in metres, which have no lights, and colours for walls, floor and ceiling (`"#d9c06a,#b89a58"`) |
+| `start` | Where you come in, and which way you are facing: `[x, z, degrees]` |
+
+Not with `layers`, `tiers`, `tunnels` or `restless`.
 
 ### Bundled examples
 
@@ -344,6 +421,26 @@ prints leaves these walls out, because it would be wrong by the time you read it
 | `15` | `/level/15/outside` | Outside — grass, fences, porch lights. Look at the stars for a while |
 | `16` | `/level/16/office` | An office — the walls you aren't looking at aren't where you left them |
 | `17` | `/level/17/page` | The notebook — ink on paper, and some of the walls have been corrected |
+| `18` | `/level/18/gate-14` | An airport at four in the morning — closed kiosks, rows of seats, and a sign over every door. It is the same gate |
+| `19` | `/level/19/stairwell-b` | A fire stair — concrete and red railings. I went down for the lobby and passed the same landing |
+| `20` | `/level/20/crawlspace` | Under a house — joists, brick, pipes. You can't stand up, and it is much longer than the house |
+| `21` | `/level/21/gallery` | A gallery — white walls and good light, and nothing in any of the frames that gets clearer up close |
+| `22` | `/level/22/flooded-stacks` | A library — shelves to your chest and water to your ankles. Your light comes back up at you |
+| `23` | `/level/23/hedge` | A garden at night — hedges, urns, a wheelbarrow somebody was using. Some of the hedges have been moved |
+| `24` | `/level/24/changing-rooms` | Changing rooms — lockers, wet tile, a bell. Somebody is swimming on the other side of the glass |
+| `25` | `/level/25/motel` | A motel — numbered doors under porch lights, and an ice machine. One of the doors has been left open |
+| `26` | `/level/26/laundromat` | A laundromat — every machine is empty except the one that is turning |
+| `27` | `/level/27/server-room` | A server room — the lights go out where you are, and come back on where you were |
+| `28` | `/level/28/waiting-room` | A waiting room — chairs, a cooler, a number on the wall. Yours is next |
+| `29` | `/level/29/showroom` | A furniture showroom — bedrooms and kitchens with no ceilings, and a price on most of it |
+| `30` | `/level/30/snow-day` | Outside, in snow — there are footprints going ahead. The tread is mine |
+| `31` | `/level/31/sleeper` | A sleeper train — one corridor, numbered compartments, lights going past. It doesn't have an end |
+| `32` | `/level/32/platform` | A station — a train comes about once a minute, and the doors don't stay open long |
+| `33` | `/level/33/theatre` | Backstage — costumes, flats, a rope, and then you are on. The house is dark and not quite quiet |
+| `34` | `/level/34/elevator` | A lift — six floors, and never the one you were on. The carpet in the car is always the same |
+| `35` | `/level/35/model-home` | A house with a model of the house on a table — there is a light on in it, and it moves when you do |
+| `36` | `/level/36/negative` | A house where the lamps are dark — turn the flashlight off, you will see more |
+| `37` | `/level/37/same-room` | A sitting room with four ways out, all of them back into it — one thing is different each time |
 
 ## Architecture
 

@@ -133,10 +133,10 @@ export const WATER_GLSL = /* glsl */ `
       amp *= 0.94;
     }
     // Rings going out from whoever is wading
-    vec2 away = p.xz - cameraPosition.xz;
+    vec2 away = p.xz - EYE.xz;
     float r = max(length(away), 0.05);
     slope += away / r * (cos(r * 8.0 - uTime * 7.0) * exp(-r * 0.6) * 0.13 * uWade);
-    slope /= 1.0 + distance(p, cameraPosition) * 0.05;
+    slope /= 1.0 + distance(p, EYE) * 0.05;
     return normalize(vec3(-slope.x, 1.0, -slope.y));
   }
 

@@ -8,10 +8,10 @@ import { type BakeLight } from "./lightmapBaker";
 
 export type Box = [min: V3, max: V3];
 
-const mat = (hex: string, roughness: number, metalness = 0): PropStyle => ({
+export const mat = (hex: string, roughness: number, metalness = 0): PropStyle => ({
   color: new THREE.Color(hex), roughness, metalness,
 });
-const glow = (hex: string, emissive: number): PropStyle => ({ color: new THREE.Color(hex), roughness: 0.4, emissive });
+export const glow = (hex: string, emissive: number): PropStyle => ({ color: new THREE.Color(hex), roughness: 0.4, emissive });
 
 // Whatever was on the showroom floor in 2002
 const UPHOLSTERY = ["#8d7c62", "#5f6b4c", "#6d3a34", "#4a5468", "#a08a68", "#6e5a48"];
@@ -31,20 +31,40 @@ const TAPE = mat("#b8a074", 0.5);
  * the wall, z out into the room. Run without `out` it only reports what the
  * collision and the light bake need to know.
  */
-class Builder {
+/** Something written on a piece, in its own space, readable from where z is growing. */
+export interface Label {
+  text: string;
+  /** Corners in the world's plan, bottom left first and anticlockwise. */
+  corners: [V3, V3, V3, V3];
+  ink: string;
+  paper: string;
+  lit: boolean;
+  placement: Placement;
+}
+
+/** Part of a piece that something else is going to move. */
+export interface Moving {
+  kind: "drum" | "display" | "ticket";
+  at: V3;
+  size: number;
+}
+
+export class Builder {
+  readonly labels: Label[] = [];
+  readonly moving: Moving[] = [];
   readonly solids: Box[] = [];
   readonly shades: Box[] = [];
   readonly lights: BakeLight[] = [];
   /** Where the piece stands; solids are in its own space, lights and shades in the plan's. */
   readonly placement: Placement;
-  private warp: Warp;
+  private warp: Pick<Warp, "plan">;
   private frame: Frame;
   private out: GeometryBuffer | null;
   private dark: boolean;
   /** Drop what can't be made out from across the building. */
   readonly coarse: boolean;
 
-  constructor(floor: number, placement: Placement, warp: Warp, out: GeometryBuffer | null, dark: boolean, coarse: boolean) {
+  constructor(floor: number, placement: Placement, warp: Pick<Warp, "plan">, out: GeometryBuffer | null, dark: boolean, coarse: boolean) {
     this.placement = placement;
     this.warp = warp;
     this.dark = dark;
@@ -98,6 +118,46 @@ class Builder {
     this.out.geometry(g, this.frame.matrix(x, (y0 + y1) / 2, z), s, [0, 1, 0]);
     g.dispose();
   }
+  /** Like a cylinder, but lying along z: a porthole, a clock, a wheel seen from the front. */
+  disc(x: number, y: number, z0: number, z1: number, r: number, s: PropStyle, sides = 18) {
+    if (!this.out) return;
+    const g = new THREE.CylinderGeometry(r, r, z1 - z0, this.coarse ? 6 : sides).rotateX(Math.PI / 2);
+    this.out.geometry(g, this.frame.matrix(x, y, (z0 + z1) / 2), s, [0, 1, 0]);
+    g.dispose();
+  }
+  /** Pipe, hose, rope or bent steel through some points. */
+  tube(points: V3[], r: number, s: PropStyle, sides = 6) {
+    if (!this.out) return;
+    const curve = new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(...p)), false, "centripetal");
+    const g = new THREE.TubeGeometry(curve, (points.length - 1) * 5, r, sides);
+    this.out.geometry(g, this.frame.matrix(0, 0, 0), s, [0, 1, 0]);
+    g.dispose();
+  }
+  /** A lump. `rough` pushes it out of shape. */
+  ball(x: number, y: number, z: number, size: V3, s: PropStyle, rough = 0, seed = 0) {
+    if (!this.out) return;
+    const g = new THREE.SphereGeometry(1, 14, 10);
+    const at = g.getAttribute("position");
+    for (let i = 0; i < at.count; i++) {
+      const [a, b, c] = [at.getX(i), at.getY(i), at.getZ(i)];
+      const k = 1 + rough * (Math.sin(a * 3.1 + seed * 40) * Math.sin(b * 3.7 + seed * 70) + 0.5 * Math.sin(c * 6.3 + a * 4.4 + seed * 90));
+      at.setXYZ(i, a * k * size[0], b * k * size[1], c * k * size[2]);
+    }
+    if (rough) g.computeVertexNormals();
+    else for (let i = 0, n = g.getAttribute("normal"); i < n.count; i++) {
+      const v = new THREE.Vector3(at.getX(i) / size[0] ** 2, at.getY(i) / size[1] ** 2, at.getZ(i) / size[2] ** 2).normalize();
+      n.setXYZ(i, v.x, v.y, v.z);
+    }
+    this.out.geometry(g, this.frame.matrix(x, y, z), s, [0, 1, 0]);
+    g.dispose();
+  }
+  label(text: string, x0: number, y0: number, x1: number, y1: number, z: number, paper: string, ink: string, lit = false) {
+    const at = (x: number, y: number) => this.frame.point(x, y, z);
+    this.labels.push({ text, corners: [at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)], ink, paper, lit, placement: this.placement });
+  }
+  move(kind: Moving["kind"], x: number, y: number, z: number, size: number) {
+    this.moving.push({ kind, at: this.frame.point(x, y, z), size });
+  }
   /** Surface of revolution, seen from both sides. */
   bowl(x: number, y: number, z: number, profile: Array<[number, number]>, outer: PropStyle, inner: PropStyle) {
     if (!this.out) return;
@@ -136,18 +196,18 @@ class Builder {
   }
 }
 
-function legs(b: Builder, x0: number, x1: number, z0: number, z1: number, top: number, w: number, s: PropStyle) {
+export function legs(b: Builder, x0: number, x1: number, z0: number, z1: number, top: number, w: number, s: PropStyle) {
   for (const x of [x0, x1 - w]) for (const z of [z0, z1 - w]) b.box([x, 0, z], [x + w, top, z + w], s);
 }
 
-function tableLamp(b: Builder, x: number, y: number, z: number) {
+export function tableLamp(b: Builder, x: number, y: number, z: number) {
   b.cylinder(x, y, y + 0.03, z, 0.08, 0.07, BRASS);
   b.cylinder(x, y + 0.03, y + 0.26, z, 0.06, 0.025, mat("#d8cdb4", 0.3));
   b.bowl(x, y + 0.24, z, [[0.17, 0], [0.09, 0.22]], b.lamp(SHADE, 1.5), b.lamp(SHADE, 3));
   b.light(x, y + 0.36, z, SHADE, 7);
 }
 
-function chair(b: Builder, x: number, z: number, away: 1 | -1, wood: PropStyle, seat: PropStyle) {
+export function chair(b: Builder, x: number, z: number, away: 1 | -1, wood: PropStyle, seat: PropStyle) {
   const back = z - away * 0.2;
   legs(b, x - 0.21, x + 0.21, z - 0.21, z + 0.21, 0.43, 0.04, wood);
   b.soft([x - 0.22, 0.42, z - 0.22], [x + 0.22, 0.49, z + 0.22], 0.025, seat);
@@ -155,7 +215,7 @@ function chair(b: Builder, x: number, z: number, away: 1 | -1, wood: PropStyle, 
   for (const y of [0.62, 0.77, 0.92]) b.box([x - 0.18, y, back - 0.012], [x + 0.18, y + 0.07, back + 0.012], wood);
 }
 
-function couch(b: Builder, width: number, seats: number, fabric: PropStyle, wood: PropStyle) {
+export function couch(b: Builder, width: number, seats: number, fabric: PropStyle, wood: PropStyle) {
   const w = width / 2;
   const arm = 0.24;
   const inner = (width - arm * 2) / seats;
@@ -175,7 +235,7 @@ function couch(b: Builder, width: number, seats: number, fabric: PropStyle, wood
   }
 }
 
-function assemble(b: Builder, piece: Piece, wood: PropStyle) {
+export function assemble(b: Builder, piece: Piece, wood: PropStyle) {
   const { roll } = piece;
   const dice = (n: number) => (roll * 9973 * (n + 1)) % 1;
   const fabric = mat(UPHOLSTERY[Math.floor(dice(1) * UPHOLSTERY.length)], 0.95);

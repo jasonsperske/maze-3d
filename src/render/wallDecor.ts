@@ -56,7 +56,7 @@ export function doorStyles(config: LevelConfig): DoorLook {
 export function addDoor(
   props: GeometryBuffer, local: LocalBox,
   spot: WallSpot & { doorHalf: number; doorTop: number; hingeRoll: number; glowRoll: number },
-  look: DoorLook
+  look: DoorLook, ajar?: (build: (out: GeometryBuffer) => void) => void
 ) {
   const { axis, plane, side, mid, doorHalf, doorTop, hingeRoll, glowRoll, floor } = spot;
   const { frame, door, panel } = look;
@@ -67,35 +67,46 @@ export function addDoor(
   local(props, mid + doorHalf - 0.012, mid + doorHalf + 0.09, 0, doorTop, j, side * o, frame, side);
   local(props, mid - doorHalf - 0.11, mid + doorHalf + 0.11, doorTop - 0.012, doorTop + 0.1, j, side * (o + 0.012), frame, side);
   // Leaf: slab with stiles and rails standing proud of four panels
+  if (ajar) {
+    // Somebody's light is on. It isn't possible to see who.
+    const inside = { color: new THREE.Color("#ffbf73"), roughness: 1, emissive: 1.1 };
+    local(props, mid - doorHalf, mid + doorHalf, 0, doorTop, 0, side * 0.004, inside, side);
+    local(props, mid - doorHalf, mid + doorHalf, 0, 0.5, side * 0.004, side * 0.006, { ...inside, emissive: 0.35 }, side);
+  }
   const slab = side * 0.03;
   const proud = side * 0.045;
-  const w0 = mid - doorHalf + 0.014;
-  const w1 = mid + doorHalf - 0.014;
-  const y0 = 0.018;
-  const y1 = doorTop - 0.014;
-  local(props, w0, w1, y0, y1, 0, slab, panel, side);
-  if (!look.plain) {
-    const stile = 0.1;
-    const rails = [y0, y0 + 0.2, y1 * 0.44, y1 * 0.44 + 0.13, y1 - 0.12, y1];
-    for (const [s0, s1] of [[w0, w0 + stile], [mid - 0.04, mid + 0.04], [w1 - stile, w1]]) {
-      local(props, s0, s1, y0, y1, slab, proud, door, side);
+  const leaf = (props: GeometryBuffer) => {
+    const w0 = mid - doorHalf + 0.014;
+    const w1 = mid + doorHalf - 0.014;
+    const y0 = 0.018;
+    const y1 = doorTop - 0.014;
+    local(props, w0, w1, y0, y1, 0, slab, panel, side);
+    if (!look.plain) {
+      const stile = 0.1;
+      const rails = [y0, y0 + 0.2, y1 * 0.44, y1 * 0.44 + 0.13, y1 - 0.12, y1];
+      for (const [s0, s1] of [[w0, w0 + stile], [mid - 0.04, mid + 0.04], [w1 - stile, w1]]) {
+        local(props, s0, s1, y0, y1, slab, proud, door, side);
+      }
+      for (let i = 0; i < rails.length; i += 2) {
+        local(props, w0, w1, rails[i], rails[i + 1], slab, proud, door, side);
+      }
     }
-    for (let i = 0; i < rails.length; i += 2) {
-      local(props, w0, w1, rails[i], rails[i + 1], slab, proud, door, side);
-    }
-  }
-  const hinge = hingeRoll < 0.5 ? 1 : -1;
-  const knobS = mid + hinge * (doorHalf - 0.07);
-  // At hand height, or as near as a small door allows
-  const reach = Math.min(0.98, doorTop * 0.6);
-  const knob = (d: number): THREE.Matrix4 =>
-    axis === "x"
-      ? new THREE.Matrix4().makeTranslation(plane + side * d, floor + reach, knobS)
-      : new THREE.Matrix4().makeTranslation(knobS, floor + reach, plane + side * d);
-  const ln: [number, number, number] = axis === "x" ? [side, 0, 0] : [0, 0, side];
-  local(props, knobS - 0.024, knobS + 0.024, reach - 0.1, reach + 0.08, proud, side * 0.05, BRASS, side);
-  props.geometry(new THREE.SphereGeometry(0.03, 12, 8), knob(0.095), BRASS, ln);
-  local(props, knobS - 0.009, knobS + 0.009, reach - 0.009, reach + 0.009, side * 0.05, side * 0.08, STEEL, side);
+    const hinge = hingeRoll < 0.5 ? 1 : -1;
+    const knobS = mid + hinge * (doorHalf - 0.07);
+    // At hand height, or as near as a small door allows
+    const reach = Math.min(0.98, doorTop * 0.6);
+    const knob = (d: number): THREE.Matrix4 =>
+      axis === "x"
+        ? new THREE.Matrix4().makeTranslation(plane + side * d, floor + reach, knobS)
+        : new THREE.Matrix4().makeTranslation(knobS, floor + reach, plane + side * d);
+    const ln: [number, number, number] = axis === "x" ? [side, 0, 0] : [0, 0, side];
+    local(props, knobS - 0.024, knobS + 0.024, reach - 0.1, reach + 0.08, proud, side * 0.05, BRASS, side);
+    props.geometry(new THREE.SphereGeometry(0.03, 12, 8), knob(0.095), BRASS, ln);
+    local(props, knobS - 0.009, knobS + 0.009, reach - 0.009, reach + 0.009, side * 0.05, side * 0.08, STEEL, side);
+  };
+  if (ajar) return ajar(leaf);
+  leaf(props);
+  const [w0, w1, y0] = [mid - doorHalf + 0.014, mid + doorHalf - 0.014, 0.018];
   // Some doors have a light on behind them.
   if (glowRoll < look.glow) {
     local(props, w0, w1, 0.001, y0, 0, side * 0.02, {

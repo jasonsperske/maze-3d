@@ -25,6 +25,10 @@ import { makePools } from "../utils/pools";
 import { makeSlides } from "../utils/slides";
 import { carveRelief, darkness, guaranteeDoors } from "../utils/relief";
 import { loosenWalls } from "../utils/restless";
+import { Bend } from "../utils/bend";
+import { applyPlan } from "../utils/floorplan";
+import { placeProps } from "../render/props";
+import { makeLive } from "../render/live";
 import { applyOpenPlan, type Pillar } from "../utils/openPlan";
 
 interface MazeGameProps {
@@ -78,7 +82,7 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
   // Adding a light recompiles every material, so once it's in the scene it stays
   const flashlightUsed = useRef(false);
   if (flashlightIntensity > 0) flashlightUsed.current = true;
-  const hasDarkCorners = config.layers ? config.layers.darkCorners !== 0 : Boolean(config.darkness || config.tunnels || config.bell);
+  const hasDarkCorners = config.layers ? config.layers.darkCorners !== 0 : Boolean(config.darkness || config.tunnels || config.bell || config.shy || config.negative);
 
   const [vrSupported, setVrSupported] = useState(false);
 
@@ -200,10 +204,13 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
     const generator = new MazeGenerator(...(config.size ?? MAZE_SIZE), seedValue);
     generator.generate();
     const start = generator.getStartPosition();
+    const [x, z, turn = 0] = config.plan?.start ?? [];
     return {
       seed: seedValue,
-      initialPosition: new Vector3(start.x, 1.7, start.z),
-      initialRotation: new Euler(0, 0, 0, "YXZ"),
+      initialPosition: x === undefined || z === undefined
+        ? new Vector3(start.x, 1.7, start.z)
+        : new Vector3((x + 0.5) * cellSize, 1.7, (z + 0.5) * cellSize),
+      initialRotation: new Euler(0, (turn * Math.PI) / 180, 0, "YXZ"),
     };
   }, [forceReload, seedProp, mapName, mapData, config]);
 
@@ -212,13 +219,15 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
     [seed, mapData, config]
   );
 
-  const { maze, pillars, chambers, relief, arches, restless, start } = useMemo(() => {
+  const { maze, pillars, chambers, relief, arches, restless, start, plan } = useMemo(() => {
     if (mapData) return { maze: mapData.grid, pillars: [] as Pillar[] };
 
     const generator = new MazeGenerator(...(config.size ?? MAZE_SIZE), seed);
     const grid = generator.generate();
     // Before anything is opened up, or it would come out somewhere else
-    const start = generator.getStartPosition();
+    const start = config.plan?.start
+      ? { x: (config.plan.start[0] + 0.5) * cellSize, z: (config.plan.start[1] + 0.5) * cellSize }
+      : generator.getStartPosition();
     const home = { x: Math.floor(start.x / cellSize), z: Math.floor(start.z / cellSize) };
 
     if (config.widerRooms) {
@@ -252,12 +261,15 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
     const arches = config.arches ? openArches(grid, seed ^ 0xa5c4, config.arches, relief) : undefined;
     if (relief) guaranteeDoors(grid, relief, seed ^ 0xd00d, arches);
 
+    const plan = config.plan ? applyPlan(grid, seed ^ 0x9147, config.plan, pillars, cellSize) : undefined;
+    if (plan) pillars = plan.pillars;
+
     // Last, so that everything else about the level is what it would have been anyway
     const restless = config.restless && !relief && !chambers
       ? loosenWalls(grid, seed ^ 0x4e57, config.restless, cellSize)
       : undefined;
 
-    return { maze: grid, pillars, chambers, relief, arches, restless, start };
+    return { maze: grid, pillars, chambers, relief, arches, restless, start, plan };
   }, [seed, mapData, config, wallHeight]);
 
   const [playerPosition, setPlayerPosition] = useState(initialPosition);
@@ -334,9 +346,9 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
         : listMazeDoors(
             maze, seed, cellSize, wallHeight,
             config.doorFrequency, config.halfHeightPartitions, config.halfHeightFrequency,
-            mapData?.doors, relief?.doors
+            mapData?.doors, plan?.rules ?? relief?.doors
           ),
-    [stack, maze, seed, cellSize, wallHeight, config.doorFrequency, config.halfHeightPartitions, config.halfHeightFrequency, mapData, relief]
+    [stack, maze, seed, cellSize, wallHeight, config.doorFrequency, config.halfHeightPartitions, config.halfHeightFrequency, mapData, relief, plan]
   );
 
   const doorIdMap = useMemo(
@@ -345,8 +357,8 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
   );
 
   const handleDoorCollision = useCallback(
-    (doorPosition: { x: number; y: number; z: number }, wallNormalAngle: number) => {
-      const doorId = doorIdMap.get(`${doorPosition.x},${doorPosition.y},${doorPosition.z}`) ?? `door-unknown-${doorPosition.x}-${doorPosition.z}`;
+    (doorPosition: { x: number; y: number; z: number }, wallNormalAngle: number, id?: string) => {
+      const doorId = id ?? doorIdMap.get(`${doorPosition.x},${doorPosition.y},${doorPosition.z}`) ?? `door-unknown-${doorPosition.x}-${doorPosition.z}`;
       const context: DoorCollisionContext = {
         seed,
         playerPosition: { x: playerPosition.x, y: playerPosition.y, z: playerPosition.z },
@@ -390,11 +402,12 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
         config.lightGrid,
         config.flickerFrequency,
         config.deadLightFrequency
-      ).filter((f) => !chambers?.unlit.has(`${f.cell.x},${f.cell.z}`))
+      ).filter((f) => !chambers?.unlit.has(`${f.cell.x},${f.cell.z}`) && !plan?.unlit.has(`${f.cell.x},${f.cell.z}`))
         .map((f): LightFixture => {
           const { x, z } = f.cell;
           const state = dark(x, z) ? "dead" : f.state;
-          if (!relief) return { ...f, state };
+          const raised = (plan?.ceilings.get(`${x},${z}`) ?? wallHeight) - wallHeight;
+          if (!relief) return { ...f, state, position: { ...f.position, y: f.position.y + (f.kind === "wall-sconce" ? 0 : raised) } };
           // They were hung from an ordinary ceiling over an ordinary floor
           const k = x * maze[0].length + z;
           const hung = f.kind !== "wall-sconce" && f.kind !== "floor-lamp" && f.kind !== "corner-spot";
@@ -404,20 +417,32 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
         .filter((f) => !relief?.tunnels[f.cell.x * maze[0].length + f.cell.z]),
     [
       stack, maze, cellSize, wallHeight, seed, config.lightStyle, config.lightSpacing, config.lightGrid,
-      config.flickerFrequency, config.deadLightFrequency, mapData, chambers, relief, dark, doorList,
+      config.flickerFrequency, config.deadLightFrequency, mapData, chambers, relief, dark, doorList, plan,
     ]
   );
 
   const layout = useMemo(
     () => {
       if (stack) return buildStackLayout(stack, config.layers?.woodColor);
-      const layout = buildMazeLayout(maze, cellSize, wallHeight, seed, config, pillars, mapData?.doors, chambers?.ceilings, arches, relief);
+      const layout = buildMazeLayout(maze, cellSize, wallHeight, seed, config, pillars, mapData?.doors, plan?.ceilings ?? chambers?.ceilings, arches, relief, plan);
       if (config.pools && start) layout.water = makePools(layout, seed ^ 0x9001, config.pools, chambers?.rooms ?? [], start, dark);
       if (config.slides && chambers) layout.slides = makeSlides(layout, seed ^ 0x51de, config.slides, chambers.rooms);
       layout.restless = restless;
+      if (config.bend && !relief && !config.slides) layout.bend = new Bend(seed ^ 0xbe4d, config.bend, cellSize);
+      if (config.props) layout.props = placeProps(layout, seed ^ 0x9209, config, start, plan);
+      if (config.train) layout.pit = (x, z) => z === config.train!.line - 1 && plan?.region(x, z) !== "#";
+      if (config.elevator) {
+        // The car brings its own walls
+        const { cars } = config.elevator;
+        const { hidden } = layout;
+        layout.hidden = (x, z) => cars.some((c) => c[0] === x && c[1] === z) || !!hidden?.(x, z);
+      }
+      layout.stoop = config.stoop;
+      layout.sway = config.sway;
+      layout.live = makeLive(layout, config, seed);
       return layout;
     },
-    [stack, maze, cellSize, wallHeight, seed, config, pillars, mapData, chambers, relief, arches, restless, start, dark]
+    [stack, maze, cellSize, wallHeight, seed, config, pillars, mapData, chambers, relief, arches, restless, start, dark, plan]
   );
 
   const flashlight = useMemo(
@@ -428,6 +453,7 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
   const lightPositions = useMemo(
     () =>
       lightFixtures.filter((f) => f.state !== "dead").map(({ position: p }) => {
+        // The player's position is on the plan where a level bends, and in the world where it's stacked
         if (!stack) return p;
         const [x, z] = stack.warp.point(p.x, p.z);
         return { x, y: p.y, z };

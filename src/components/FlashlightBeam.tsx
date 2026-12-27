@@ -84,12 +84,10 @@ export function FlashlightBeam({ aim, shadowSize = 1024 }: FlashlightBeamProps) 
     flashlightUniforms.uBeamPosition.value.copy(position);
     flashlightUniforms.uBeamDirection.value.copy(direction);
 
-    const hit = raycastMaze(
-      layout,
-      position.x, position.y, position.z,
-      direction.x, direction.y, direction.z,
-      14
-    );
+    const { bend } = layout;
+    const [px, pz] = bend ? bend.plan(position.x, position.z) : [position.x, position.z];
+    const [dx, dz] = bend ? bend.unbend(px, pz, direction.x, direction.z) : [direction.x, direction.z];
+    const hit = raycastMaze(layout, px, position.y, pz, dx, direction.y, dz, 14);
     // Hang the bounce a little way back from the surface it came off
     bounce.current.position.copy(position).addScaledVector(direction, Math.max(0.1, hit - Math.min(0.7, hit * 0.4)));
     // Skimming a floor would leave it hovering there as a visible glint
