@@ -42,8 +42,7 @@ function makeSeededRandom(seed: number): () => number {
   };
 }
 
-// How far inside the door the player spawns — must exceed TRIGGER_DEPTH (1.0)
-// in FirstPersonController so they don't immediately re-trigger the door.
+// How far inside the door the player spawns, with their back to it
 const ENTRY_OFFSET = 1.5;
 const PLAYER_Y = 1.7;
 

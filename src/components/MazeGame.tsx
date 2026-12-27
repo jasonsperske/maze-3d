@@ -1,17 +1,20 @@
 import { useState, useMemo, useCallback, useEffect, useRef } from "react";
 import { Canvas } from "@react-three/fiber";
-import { XR, createXRStore, IfInSessionMode } from "@react-three/xr";
+import { XR, IfInSessionMode } from "@react-three/xr";
 import { Vector3, Euler, ACESFilmicToneMapping } from "three";
 import { MazeGenerator, type MazeCell } from "../utils/mazeGenerator";
 import { Maze3D } from "./Maze3D";
 import { FirstPersonController } from "./FirstPersonController";
 import { Flashlight } from "./Flashlight";
-import { RightControllerFlashlight, RightHandFlashlight } from "./HandFlashlight";
+import { DoorHandle, DoorPrompt } from "./DoorHandle";
+import { Instructions } from "./Instructions";
+import { useHeadset } from "../hooks/useHeadset";
+import { useDoorMarks } from "../hooks/useDoorMarks";
 import { FlashlightContext } from "../hooks/useFlashlight";
 import { buildMazeLayout } from "../render/mazeLayout";
-import { makeSeededRandom } from "../utils/seededRandom";
+import { makeSeededRandom, seedFromString } from "../utils/seededRandom";
 import { storeMazeData, listMazeDoors, numberOf, wallOf } from "../utils/doorUtils";
-import { countArrival, countDeparture, readOrigins, readTally, takeLeft, wipeIfReset } from "../utils/doorTally";
+import { countDeparture } from "../utils/doorTally";
 import { apiDoorCollision } from "../handlers/apiDoorCollision";
 import { type DoorCollisionContext } from "../handlers/types";
 import { type LevelConfig } from "../types/LevelConfig";
@@ -42,17 +45,6 @@ interface MazeGameProps {
   mapData?: ParsedMap;
 }
 
-function seedFromString(s: string): number {
-  const n = parseInt(s, 10);
-  if (!isNaN(n)) return n;
-  // djb2 hash for named seeds like "house"
-  let h = 5381;
-  for (let i = 0; i < s.length; i++) {
-    h = (((h << 5) + h) ^ s.charCodeAt(i)) >>> 0;
-  }
-  return h;
-}
-
 // Rendered only outside a headset: the post-processing composer and the
 // head-mounted flashlight both assume a single flat framebuffer under our
 // control, which is exactly what WebXR takes away.
@@ -61,7 +53,6 @@ const DESKTOP_ONLY = ["immersive-vr", "immersive-ar", "inline"] as const;
 const MAZE_SIZE: [number, number] = [25, 25];
 
 export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: MazeGameProps) {
-  const [isFullscreen, setIsFullscreen] = useState(false);
   // Camera rotation lives in a ref, not state: the controller reports it on
   // every mousemove (hundreds/sec on fast mice), and pushing a fresh Euler
   // into state re-rendered the whole component tree per event — visible as
@@ -85,54 +76,7 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
   if (flashlightIntensity > 0) flashlightUsed.current = true;
   const hasDarkCorners = config.layers ? config.layers.darkCorners !== 0 : Boolean(config.darkness || config.tunnels || config.bell || config.shy || config.negative);
 
-  const [vrSupported, setVrSupported] = useState(false);
-
-  // The instructions get out of the way while the mouse is captured.
-  const [isPlaying, setIsPlaying] = useState(false);
-  useEffect(() => {
-    const update = () => setIsPlaying(document.pointerLockElement === document.body);
-    document.addEventListener("pointerlockchange", update);
-    return () => document.removeEventListener("pointerlockchange", update);
-  }, []);
-
-  // The right hand holds the flashlight; the left keeps its model but drops the
-  // pointer rays, since nothing in the maze is clickable.
-  const xrStore = useMemo(
-    () =>
-      createXRStore({
-        controller: {
-          left: { rayPointer: false, grabPointer: false },
-          right: RightControllerFlashlight,
-        },
-        hand: {
-          left: { rayPointer: false, grabPointer: false, touchPointer: false },
-          right: RightHandFlashlight,
-        },
-      }),
-    []
-  );
-
-  useEffect(() => {
-    let cancelled = false;
-    const check = () => {
-      navigator.xr
-        ?.isSessionSupported("immersive-vr")
-        .then((supported) => {
-          if (!cancelled) setVrSupported(supported);
-        })
-        .catch(() => {});
-    };
-    check();
-    // On localhost the library installs an emulated headset asynchronously;
-    // ask again once it lands so the button shows up without a reload.
-    const unsubscribe = xrStore.subscribe((state, prev) => {
-      if (state.emulator !== prev.emulator) check();
-    });
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, [xrStore]);
+  const { xrStore, vrSupported } = useHeadset();
 
   const cellSize = 4;
   const wallHeight = config.wallHeight ?? 3;
@@ -357,37 +301,15 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
     [doorList]
   );
 
-  // Read again on the way back in: a page left through a door can be shown as it was
-  const [visit, setVisit] = useState(0);
-  useEffect(() => {
-    const onShow = (e: PageTransitionEvent) => {
-      if (!e.persisted) return;
-      takeLeft(); // They never got anywhere
-      setVisit((n) => n + 1);
-    };
-    // They may have reset their seed since, here or in another tab
-    const check = () => {
-      if (document.visibilityState === "visible") wipeIfReset().then((wiped) => { if (wiped) setVisit((n) => n + 1); });
-    };
-    check();
-    window.addEventListener("pageshow", onShow);
-    document.addEventListener("visibilitychange", check);
-    return () => {
-      window.removeEventListener("pageshow", onShow);
-      document.removeEventListener("visibilitychange", check);
-    };
-  }, []);
+  const marks = useDoorMarks(seed, doorList);
   const { tally, origin } = useMemo(() => {
-    void visit;
-    // First, so that the stroke is there by the time they turn round
-    countArrival(seed, doorList);
     const byWall = <T,>(marks: Record<string, T>) => {
       const walls = new Map(doorList.flatMap((d) => (marks[d.id] ? [[[...wallOf(d), d.storey ?? 0].join(), marks[d.id]] as const] : [])));
       return (axis: "x" | "z", line: number, along: number, storey = 0) => walls.get([axis, line, along, storey].join());
     };
-    const counts = byWall(readTally(seed));
-    return { tally: (...wall: Parameters<typeof counts>) => counts(...wall) ?? 0, origin: byWall(readOrigins(seed)) };
-  }, [doorList, seed, visit]);
+    const counts = byWall(marks.counts);
+    return { tally: (...wall: Parameters<typeof counts>) => counts(...wall) ?? 0, origin: byWall(marks.origins) };
+  }, [doorList, marks]);
 
   const handleDoorCollision = useCallback(
     (doorPosition: { x: number; y: number; z: number }, wallNormalAngle: number, id?: string) => {
@@ -403,16 +325,6 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
     },
     [seed, playerPosition, doorIdMap]
   );
-
-  const toggleFullscreen = useCallback(() => {
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen();
-      setIsFullscreen(true);
-    } else {
-      document.exitFullscreen();
-      setIsFullscreen(false);
-    }
-  }, []);
 
   const dark = useMemo(
     () => darkness(seed ^ 0xda4c, config.darkness ?? 0, maze.length, maze[0].length),
@@ -695,6 +607,7 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
             {/* Lights the VR hands and controllers; the maze brings its own. */}
             <ambientLight intensity={0.5 + config.ambientLight} />
             <Maze3D layout={layout} fixtures={lightFixtures} seed={seed} config={config} />
+            <DoorHandle toggle={toggleFlashlight} />
             <FirstPersonController
               maze={maze}
               cellSize={cellSize}
@@ -711,59 +624,9 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
           </XR>
         </FlashlightContext.Provider>
       </Canvas>
+      <DoorPrompt />
 
-      <div
-        style={{
-          position: "absolute",
-          top: "20px",
-          left: "20px",
-          color: config.ink ? "#2a2c36" : "white",
-          fontFamily: "Arial, sans-serif",
-          fontSize: "14px",
-          zIndex: 100,
-          textShadow: config.ink ? "none" : "0 1px 4px rgba(0, 0, 0, 0.8)",
-          opacity: isPlaying ? 0 : 0.85,
-          transition: "opacity 0.6s",
-        }}
-      >
-        <div>Use WASD or arrow keys to move</div>
-        <div>Click to enable mouse look</div>
-        <div>F switches the flashlight{hasDarkCorners ? ". Some corners have no light" : ""}</div>
-        {vrSupported && (
-          <div>Left stick moves, right stick turns, flashlight in your right hand, trigger switches it</div>
-        )}
-        <button
-          onClick={toggleFullscreen}
-          style={{
-            marginTop: "10px",
-            padding: "8px 16px",
-            backgroundColor: "#333",
-            color: "white",
-            border: "1px solid #555",
-            borderRadius: "4px",
-            cursor: "pointer",
-          }}
-        >
-          {isFullscreen ? "Exit Fullscreen" : "Enter Fullscreen"}
-        </button>
-        {vrSupported && (
-          <button
-            onClick={() => xrStore.enterVR()}
-            style={{
-              marginTop: "10px",
-              marginLeft: "10px",
-              padding: "8px 16px",
-              backgroundColor: "#333",
-              color: "white",
-              border: "1px solid #555",
-              borderRadius: "4px",
-              cursor: "pointer",
-            }}
-          >
-            Enter VR
-          </button>
-        )}
-      </div>
+      <Instructions ink={!!config.ink} xrStore={vrSupported ? xrStore : undefined} dark={hasDarkCorners} />
     </div>
   );
 }

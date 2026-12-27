@@ -39,10 +39,11 @@ I stood in a doorway for a while after that. On the monitor I had *noticed* that
 - **Flashlight system** - Mouse-controlled beam that follows your cursor or points forward when mouse is captured
 - **Collision detection** - Proper wall collision with smooth movement
 - **Atmospheric lighting** - Ray-traced at load: soft shadows, bounced light, failing tubes, and light that stays in the room it belongs to
-- **WebXR / VR** - "Enter VR" on any headset that supports it: left thumbstick walks and strafes, right thumbstick turns your body, and the flashlight is held in your right hand
+- **WebXR / VR** - "Enter VR" on any headset that supports it: left thumbstick walks and strafes, right thumbstick turns your body, the flashlight is held in your right hand, and either trigger opens a door
 
 ### 🚪 Door System
 - **Interactive doors** - Randomly placed doors in maze walls (10% chance per wall)
+- **They wait to be opened** - Stand at one and press E, or pull either trigger. Walking into a door does nothing
 - **API integration** - Doors trigger calls to external API for multi-maze experiences
 - **State persistence** - Your position and maze seed are saved when transitioning through doors
 - **Return mechanism** - Come back to the same maze at your last position
@@ -72,8 +73,8 @@ npm run dev
 - Visit `http://localhost:5173/level/6/house` for stairs, ramps and pits
 - Press F to switch the flashlight on or off
 - Click to capture mouse, then use WASD to move and mouse to look around
-- On a headset, click "Enter VR": left stick moves, right stick turns, and the flashlight follows your right hand (trigger or pinch switches it)
-- Walk into doors to trigger transitions (currently mocked for development)
+- On a headset, click "Enter VR": left stick moves, right stick turns, and the flashlight follows your right hand (the right trigger, or a pinch, switches it)
+- Stand in front of a door and press E, or either trigger, to go through it (currently mocked for development)
 
 ### Getting inside it
 
@@ -366,6 +367,32 @@ and saved positions are where they would be on the plan.
 
 It has no effect together with `layers`, `tiers`, `tunnels` or `slides`.
 
+### Levels that aren't in ordinary space
+
+```json
+"hyperbolic": { "cell": 4.4, "rooms": 60, "ledges": 0.34, "doors": 40, "figures": 11 }
+```
+
+A grid of cubes in hyperbolic space (H³, the {4,3,5} honeycomb). Five cubes fit round every
+edge, so corners are 72° and there is more room in every direction than there should be. The
+hall is the twenty cubes that meet at one corner. Every solid face is a floor, and down is
+whichever one you are standing on. A staircase in a corner belongs to both sides of it: go up
+from one, leaning halfway between the two, and you come down onto the other. Where a floor ends at an opening you walk on over
+the edge, if what is round it is near enough, and there is a railing if it isn't.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `cell` | metres | `4.4` | Across a cube, from face to face |
+| `rooms` | number | `60` | Cubes besides the hall's |
+| `depth` | number | `4` | The most rooms there can be between the hall and any of them |
+| `ledges` | 0–1 | `0.3` | Share of the faces inside the hall that are solid |
+| `stairs` | 0–1 | `0.12` | Share of corners with stairs, past the ones needed to get about |
+| `doors` | number | `40` | At most one to a cube. They are round, and open from any side or from on top. Any that can't be reached are left out |
+| `figures` | number | `0` | Other people. They have their own ideas about down |
+
+The rest of the config is ignored, apart from `fog`, `flashlight`, `exposure`, `bloom`,
+`shader` and `shaderOptions`. A saved position is a distance and direction from the first cube.
+
 ### Levels with things left in them
 
 ```json
@@ -442,6 +469,7 @@ Not with `layers`, `tiers`, `tunnels` or `restless`.
 | `35` | `/level/35/model-home` | A house with a model of the house on a table — there is a light on in it, and it moves when you do |
 | `36` | `/level/36/negative` | A house where the lamps are dark — turn the flashlight off, you will see more |
 | `37` | `/level/37/same-room` | A sitting room with four ways out, all of them back into it — one thing is different each time |
+| `38` | `/level/38/relativity` | A hall of staircases with no agreement about down. Some of the people on them are walking on what I would call a wall |
 
 ## Architecture
 
@@ -480,17 +508,28 @@ Player movement system featuring:
 - Keyboard input handling (WASD/arrows)
 - Mouse look with pointer lock
 - Wall collision detection
-- Door interaction via raycasting
+- Offering whichever door is in reach to `DoorHandle.tsx`, which listens for E and the triggers
 - Stairs, ramps and falling on levels with several storeys (`src/utils/fall.ts`)
 - VR locomotion: in a session the camera belongs to the headset, so the player
   is moved by transforming the `XROrigin` rig instead. Turning rotates the rig
   about the head so the world spins around the player, and the same wall
   collision applies to both stick movement and real-world walking.
 
+#### `HyperbolicGame.tsx`
+Takes over from `MazeGame.tsx` for levels with `hyperbolic`:
+- `src/utils/lorentz.ts` moves things about in hyperbolic space with 4×4 matrices
+- `src/utils/honeycomb.ts` lays out the cubes, stairs and doors, and has the `Walker`
+  that both the player and the figures get about with
+- `src/render/honeycombGeometry.ts` and `honeycombMaterial.ts` draw it. Straight lines
+  stay straight in the projection they use, so nothing has to be bent or subdivided, and
+  each eye of a headset gets its own true view
+- `HyperbolicWorld.tsx` has the controls. The camera stays put and the level is moved.
+  In a headset, a change of down happens in a blink rather than a swing
+
 #### `HandFlashlight.tsx`
 The VR flashlight: mounted on the right controller (or right hand) so the beam
 points where the player aims rather than where they look. Registered as the
-right-hand implementation on the XR store in `MazeGame.tsx`.
+right-hand implementation on the XR store in `useHeadset.ts`.
 
 #### `Flashlight.tsx`
 The desktop flashlight: follows the cursor when it is free, the view when it is
