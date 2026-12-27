@@ -4,6 +4,7 @@ import { type MazeCell } from './mazeGenerator';
 export interface DoorEntry {
   id: string;
   cell: { x: number; z: number };
+  storey?: number;
   direction: 'north' | 'south' | 'east' | 'west';
   position: { x: number; y: number; z: number };
   dest_url: string;
@@ -19,11 +20,15 @@ export function doorNumber(seed: number, axis: 'x' | 'z', line: number, along: n
 }
 
 /** The number on a listed door. */
-export function numberOf(seed: number, { cell, direction }: Pick<DoorEntry, 'cell' | 'direction'>): number {
-  const { x, z } = cell;
+export function numberOf(seed: number, door: Pick<DoorEntry, 'cell' | 'direction'>): number {
+  return doorNumber(seed, ...wallOf(door));
+}
+
+/** The wall a listed door is in. */
+export function wallOf({ cell: { x, z }, direction }: Pick<DoorEntry, 'cell' | 'direction'>): ['x' | 'z', line: number, along: number] {
   return direction === 'east' || direction === 'west'
-    ? doorNumber(seed, 'x', direction === 'east' ? x + 1 : x, z)
-    : doorNumber(seed, 'z', direction === 'south' ? z + 1 : z, x);
+    ? ['x', direction === 'east' ? x + 1 : x, z]
+    : ['z', direction === 'south' ? z + 1 : z, x];
 }
 
 function makeSeededRandom(seed: number): () => number {

@@ -12,6 +12,7 @@ import { GeometryBuffer, type PropStyle } from "./geometryBuffer";
 import { type LightmapAtlas } from "./lightmapAtlas";
 import { type MazeLayout } from "./mazeLayout";
 import { DEFAULT_WOOD, type StackRuntime } from "./stackLayout";
+import { tallySeed } from "./chalk";
 import { HALF_THICKNESS, addDoor, addPicture, doorStyles, style, type LocalBox } from "./wallDecor";
 
 /** Cells per merged block. Storeys are never merged with each other. */
@@ -171,6 +172,7 @@ export function buildStackGeometry(
     const doorHalf = cs * 0.1;
     const cut = (doorHalf * cs) / length; // as wide in the bent wall as the door is
     const doorTop = clear * 0.8;
+    const tally = { count: layout.tally?.(axis, line, along, s) ?? 0, seed: tallySeed(axis, line, along, s) };
     const [hingeRoll, glowRoll] = kind === "door" ? [decor(), decor()] : [0, 0];
 
     for (const side of [1, -1] as const) {
@@ -204,11 +206,11 @@ export function buildStackGeometry(
         const raised: LocalBox = (out, s0, s1, y0, y1, d0, d1, st, facing) => local(out, s0, s1, y0 + sill, y1 + sill, d0, d1, st, facing);
         holed(mid - (h * cs) / length, mid + (h * cs) / length, sill, sill + top);
         rigid(settled, [props], () =>
-          addDoor(props, raised, { axis, plane, side, mid, doorHalf: h, doorTop: top, hingeRoll: decor(), glowRoll: decor() * 0.6, floor: y + sill }, doorLook));
+          addDoor(props, raised, { axis, plane, side, mid, doorHalf: h, doorTop: top, hingeRoll: decor(), glowRoll: decor() * 0.6, floor: y + sill }, doorLook, undefined, tally));
       } else if (kind === "door") {
         holed(mid - cut, mid + cut, 0, doorTop);
         rigid(settled, [props], () =>
-          addDoor(props, local, { axis, plane, side, mid, doorHalf, doorTop, hingeRoll, glowRoll, floor: y }, doorLook));
+          addDoor(props, local, { axis, plane, side, mid, doorHalf, doorTop, hingeRoll, glowRoll, floor: y }, doorLook, undefined, tally));
       } else if (opening) {
         const h0 = a + (opening.centre - opening.half) * cs;
         const h1 = a + (opening.centre + opening.half) * cs;

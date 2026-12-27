@@ -316,7 +316,7 @@ function listDoors(stack: Stack): StackDoor[] {
 
 export function listStackDoors(stack: Stack, seed: number): DoorEntry[] {
   return listDoors(stack).map(({ storey, id, cell, direction, position }) => ({
-    id, cell, direction, position,
+    id, cell, storey, direction, position,
     dest_url: doorEntryUrl(seed, direction, position.x, storey * stack.rise + EYE_HEIGHT, position.z),
   }));
 }

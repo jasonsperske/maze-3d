@@ -5,6 +5,7 @@ import { Placement } from "../utils/warp";
 import { Builder, glow, mat } from "./furniture";
 import { GeometryBuffer } from "./geometryBuffer";
 import { type LightmapAtlas } from "./lightmapAtlas";
+import { chalkFor, drawTally, tallySeed } from "./chalk";
 import { write } from "./lettering";
 import { type MazeLayout } from "./mazeLayout";
 import { Sounds, play } from "./sounds";
@@ -261,6 +262,11 @@ class Train implements LivePart {
         }
         for (const x of [2.6, 5.4, 10.6, 13.4]) b.cylinder(x, 0, high - 0.02, 0.1, 0.017, 0.017, mat("#c8a23a", 0.3, 0.6), 8);
         for (let k = 0; k < 9; k++) b.tube([[1.4 + k * 1.6, high, 0.62], [1.43 + k * 1.6, high - 0.24, 0.62], [1.49 + k * 1.6, high - 0.36, 0.62]], 0.011, mat("#d8d0b8", 0.7), 4);
+        ways.forEach((x) => {
+          const along = Math.floor((this.x0 + i * length + x) / cs);
+          drawTally(stage.layout.tally?.("z", line, along) ?? 0, tallySeed("z", line, along), (x0, x1, y0, y1) =>
+            b.box([x + door + 0.3 + x0, 0.51 + y0, front], [x + door + 0.3 + x1, 0.51 + y1, front + 0.0015], chalkFor(shell)));
+        });
         // Which end is the front depends on where you're standing
         if (i === 0 || i === this.count - 1) {
           const x = i === 0 ? -0.01 : h;
