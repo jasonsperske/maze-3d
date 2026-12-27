@@ -128,7 +128,8 @@ export function makePools(
     }
   };
   scatter(config.count ?? 12, (room) => dig(room, 1 + Math.floor(random() * 2), deepest(), true));
-  scatter(config.floods ?? 6, (room) => dig(room, besideLedge(layout, room) ? 1 : 0, FLOOD_DEPTH, false));
+  if (config.everywhere) depth.fill(FLOOD_DEPTH);
+  else scatter(config.floods ?? 6, (room) => dig(room, besideLedge(layout, room) ? 1 : 0, FLOOD_DEPTH, false));
   for (const k of layout.relief?.flooded ?? []) {
     const [x, z] = [Math.floor(k / layout.nz) * SQUARES, (k % layout.nz) * SQUARES];
     for (let i = x; i < x + SQUARES; i++) for (let j = z; j < z + SQUARES; j++) depth[at(i, j)] = FLOOD_DEPTH;

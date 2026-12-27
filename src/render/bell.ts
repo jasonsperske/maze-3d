@@ -126,6 +126,45 @@ export class Bell {
   }
 }
 
+/** Lights that would rather not be looked at: they go out around the player, and come back behind. */
+export class Shy {
+  readonly texture: THREE.DataTexture;
+  private data: Uint8Array;
+  private level: Float32Array;
+  private layout: MazeLayout;
+  private reach: number;
+
+  constructor(layout: MazeLayout, reach: number) {
+    this.layout = layout;
+    this.reach = reach;
+    const { nx, nz } = layout;
+    this.data = new Uint8Array(nx * nz).fill(255);
+    this.level = new Float32Array(nx * nz).fill(1);
+    this.texture = new THREE.DataTexture(this.data, nx, nz, THREE.RedFormat);
+    this.texture.unpackAlignment = 1;
+    this.texture.magFilter = this.texture.minFilter = THREE.LinearFilter;
+    this.texture.needsUpdate = true;
+  }
+
+  update(time: number, delta: number, eye: THREE.Vector3) {
+    const { nx, nz, cellSize: cs } = this.layout;
+    for (let k = 0; k < nx * nz; k++) {
+      const [x, z] = [((k % nx) + 0.5) * cs, (Math.floor(k / nx) + 0.5) * cs];
+      const near = Math.hypot(x - eye.x, z - eye.z);
+      // Each has its own idea of how close is too close
+      const own = this.reach * (0.8 + 0.4 * Math.abs(Math.sin(k * 12.9898)));
+      const out = near < own;
+      const was = this.level[k];
+      const now = was + ((out ? 0.035 : 1) - was) * (1 - Math.exp(-delta * (out ? 7 : 0.55)));
+      this.level[k] = now;
+      // They catch before they go
+      const stutter = out && was > 0.3 && Math.sin(time * 60 + k) > 0.3 ? 0.4 : 1;
+      this.data[k] = 255 * now * stutter;
+    }
+    this.texture.needsUpdate = true;
+  }
+}
+
 let audio: AudioContext | null = null;
 
 /** An electric bell somewhere down the hall. Silent until the page has been clicked on. */

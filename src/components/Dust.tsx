@@ -17,6 +17,8 @@ const vertexShader = /* glsl */ `
   uniform vec3 uBeamPosition;
   uniform vec3 uBeamDirection;
   uniform vec2 uBeam; // intensity, cos(outer angle)
+  uniform vec3 uEye;
+  uniform mat2 uUnbend;
   attribute vec3 seed;
   varying vec3 vColor;
   ${LIGHT_GLSL}
@@ -42,7 +44,12 @@ const vertexShader = /* glsl */ `
     #ifdef HAS_STOREYS
       vec2 lightAt = lmAddress(toPlan(p), vec3(0.0, 1.0, 0.0));
     #else
-      vec2 lightAt = p.xz * uAtlas.x / uAtlasSize;
+      #ifdef HAS_BEND
+        vec2 onPlan = uUnbend * (p.xz - cameraPosition.xz) + uEye.xz;
+      #else
+        vec2 onPlan = p.xz;
+      #endif
+      vec2 lightAt = onPlan * uAtlas.x / uAtlasSize;
     #endif
     vec3 light = bakedLight(lightAt) * 0.10;
 
@@ -86,7 +93,7 @@ export function Dust({ layout, uniforms }: { layout: MazeLayout; uniforms: World
     const material = new THREE.ShaderMaterial({
       vertexShader,
       fragmentShader,
-      defines: layout.stack ? { ...STACK_DEFINES } : layout.relief ? { HAS_RELIEF: "" } : {},
+      defines: layout.stack ? { ...STACK_DEFINES } : { ...(layout.relief && { HAS_RELIEF: "" }), ...(layout.bend && { HAS_BEND: "" }) },
       uniforms: { ...uniforms, ...flashlightUniforms, uTime: { value: 0 }, uPixels: { value: 1000 } },
       blending: THREE.AdditiveBlending,
       depthWrite: false,

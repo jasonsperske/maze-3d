@@ -54,7 +54,7 @@ export function buildStackGeometry(
   const wall = style(config.wallColor, 1);
   const half = style(config.halfHeightColor, 1);
   const trim = style(config.trim?.color ?? "#e4dcc6", config.trim?.roughness ?? 0.5);
-  const spindle = style("#e9e2d0", 0.45);
+  const spindle = style(config.layers?.railColor ?? "#e9e2d0", 0.45);
   const woodColor = config.layers?.woodColor ?? DEFAULT_WOOD;
   const wood = style(woodColor, 0.38);
   const carpet = style(config.floorColor, 1);

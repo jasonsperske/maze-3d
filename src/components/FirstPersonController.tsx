@@ -25,7 +25,7 @@ interface FirstPersonControllerProps {
   initialRotation?: Euler;
   onPositionChange: (position: Vector3) => void;
   onRotationChange?: (rotation: Euler) => void;
-  onDoorCollision?: (doorPosition: { x: number; y: number; z: number }, wallNormalAngle: number) => void;
+  onDoorCollision?: (doorPosition: { x: number; y: number; z: number }, wallNormalAngle: number, id?: string) => void;
 }
 
 // Locomotion is deliberately slower in VR than the desktop's 5 m/s: sliding a
@@ -101,7 +101,10 @@ export function FirstPersonController({
   // Metres the player is standing below the deck, in a pool
   const sink = useRef(0);
   const swell = useRef(0);
-  const { water } = layout;
+  const sway = useRef(0);
+  // Positions here are on the plan. On a level that bends, only the camera isn't.
+  const { water, bend: curve, live } = layout;
+  const lowered = layout.stoop ?? 0;
   const cellOf = (v: number) => Math.floor(v / cellSize);
   // Levels with ledges: height of the ground underfoot, or of the feet on the way down
   const feet = useRef(layout.floorAt(cellOf(position.x), cellOf(position.z)));
@@ -305,6 +308,12 @@ export function FirstPersonController({
       if (near < 1.1 && near < slideNear(layout.slides, from.x, from.z, feet.current - sink.current)) return true;
     }
     if (hitsArch(layout, newPosition.x, newPosition.z, buffer)) return true;
+    // Anyone already up against something can always back away from it
+    if (layout.props) {
+      const near = layout.props.gap(newPosition.x, newPosition.z, feet.current);
+      if (near < buffer && near < layout.props.gap(from.x, from.z, feet.current)) return true;
+    }
+    if (live?.blocks(newPosition.x, newPosition.z, from.x, from.z)) return true;
 
     // Freestanding open-plan columns (axis-aligned boxes)
     if (pillars) {
@@ -330,6 +339,7 @@ export function FirstPersonController({
     const TRIGGER_DEPTH = 1.0;
 
     for (const door of doors) {
+      if (door.shut?.()) continue;
       if (stack && Math.abs(door.position.y - (currentPosition.current.y - 0.4)) > 1) continue;
       const { normal } = door;
       if (normal) {
@@ -341,7 +351,7 @@ export function FirstPersonController({
         if (onDoorCollision && lastDoor.current !== door) {
           lastDoor.current = door;
           const side = Math.sign(out);
-          onDoorCollision(door.position, Math.atan2(normal.x * side, normal.z * side));
+          onDoorCollision(door.position, Math.atan2(normal.x * side, normal.z * side), door.id);
         }
         return true;
       }
@@ -361,7 +371,7 @@ export function FirstPersonController({
         const wallNormalAngle = isEastWestDoor
           ? (velocity.x < 0 ? Math.PI / 2 : -Math.PI / 2)
           : (velocity.z < 0 ? 0 : Math.PI);
-        onDoorCollision(door.position, wallNormalAngle);
+        onDoorCollision(door.position, wallNormalAngle, door.id);
       }
       return true;
     }
@@ -544,13 +554,17 @@ export function FirstPersonController({
     }
     forward.normalize();
     let yaw = Math.atan2(-forward.x, -forward.z);
+    // Where the plan position came from, so that the rig can be put right at the end
+    if (curve && !needsRecenter.current) [headWorld.x, headWorld.z] = curve.plan(headWorld.x, headWorld.z);
 
     if (needsRecenter.current) {
       // Drop the player where the maze says they start, facing the way it says,
       // by moving the world under them rather than teleporting the headset.
       rotateRigAroundHead(origin, euler.current.y - yaw, headWorld.x, headWorld.z);
-      origin.position.x += currentPosition.current.x - headWorld.x;
-      origin.position.z += currentPosition.current.z - headWorld.z;
+      const { x, z } = currentPosition.current;
+      const [wx, wz] = curve ? curve.point(x, z) : [x, z];
+      origin.position.x += wx - headWorld.x;
+      origin.position.z += wz - headWorld.z;
       if (stack) origin.position.y = currentPosition.current.y - EYE_HEIGHT;
       origin.updateMatrixWorld();
       lastLegalHead.current.set(currentPosition.current.x, 0, currentPosition.current.z);
@@ -625,6 +639,7 @@ export function FirstPersonController({
       // outrun a straight sprint.
       if (velocity.lengthSq() > 1) velocity.normalize();
       velocity.multiplyScalar(XR_MOVE_SPEED * drag() * delta);
+      if (curve) [velocity.x, velocity.z] = curve.unbend(headWorld.x, headWorld.z, velocity.x, velocity.z);
       carry(delta, velocity);
 
       if (!checkDoorCollision(velocity, headWorld)) {
@@ -696,6 +711,23 @@ export function FirstPersonController({
       origin.updateMatrixWorld();
     }
 
+    const moved = live?.move(headWorld.x, headWorld.z);
+    if (moved) {
+      origin.position.x += moved[0] - headWorld.x;
+      origin.position.z += moved[1] - headWorld.z;
+      [headWorld.x, headWorld.z] = moved;
+    }
+    if (lowered) origin.position.y = -Math.min(lowered, Math.max(0, camera.matrix.elements[13] - (EYE_HEIGHT - lowered)));
+    if (curve) {
+      // Everything above moved the rig by plan metres. Put the head where that is.
+      origin.updateMatrixWorld();
+      testPosition.setFromMatrixPosition(camera.matrix).applyMatrix4(origin.matrixWorld);
+      const [wx, wz] = curve.point(headWorld.x, headWorld.z);
+      origin.position.x += wx - testPosition.x;
+      origin.position.z += wz - testPosition.z;
+    }
+    if (curve || lowered || moved) origin.updateMatrixWorld();
+
     lastLegalHead.current.x = headWorld.x;
     lastLegalHead.current.z = headWorld.z;
 
@@ -736,7 +768,10 @@ export function FirstPersonController({
           // Walls are merged into blocks, so doors are found by where the ray landed.
           const { point } = intersects[0];
           const door = doors.find(
-            (d) => Math.hypot(d.position.x - point.x, d.position.z - point.z) < cellSize * 0.12
+            (d) => {
+              const [x, z] = curve ? curve.point(d.position.x, d.position.z) : [d.position.x, d.position.z];
+              return Math.hypot(x - point.x, z - point.z) < cellSize * 0.12;
+            }
           );
           const userData = door ? { isDoor: true, position: door.position } : clickedObject.userData;
 
@@ -842,7 +877,12 @@ export function FirstPersonController({
     if (velocity.length() > 0) {
       velocity.normalize().multiplyScalar(moveSpeed * drag() * delta);
 
-      if (checkDoorCollision(velocity, camera.position)) return; // Stop movement while in door volume
+      if (curve) {
+        const { x, z } = currentPosition.current;
+        [velocity.x, velocity.z] = curve.unbend(x, z, velocity.x, velocity.z);
+      }
+
+      if (checkDoorCollision(velocity, currentPosition.current)) return; // Stop movement while in door volume
     }
 
     carry(delta, velocity);
@@ -878,10 +918,19 @@ export function FirstPersonController({
 
     const woke = settle(currentPosition.current.x, currentPosition.current.z, delta, FALL);
     if (woke) currentPosition.current.copy(woke);
+    const moved = live?.move(currentPosition.current.x, currentPosition.current.z);
+    if (moved) [currentPosition.current.x, currentPosition.current.z] = moved;
 
     camera.position.copy(currentPosition.current);
     if (stack) camera.position.y -= stack.stoop(camera.position.x, camera.position.z, camera.position.y - EYE_HEIGHT);
-    camera.position.y -= wade(camera.position.x, camera.position.z, delta);
+    camera.position.y -= wade(currentPosition.current.x, currentPosition.current.z, delta) + lowered;
+    if (curve) [camera.position.x, camera.position.z] = curve.point(currentPosition.current.x, currentPosition.current.z);
+    // Only on a screen. In a headset the floor staying put is the kindest thing about it.
+    if (layout.sway) {
+      const t = (sway.current += Math.min(delta, 0.1));
+      camera.position.x += layout.sway * (0.022 * Math.sin(t * 1.9) + 0.012 * Math.sin(t * 5.3 + 1));
+      camera.position.y += layout.sway * 0.008 * Math.sin(t * 7.1);
+    }
     onPositionChange(currentPosition.current);
   });
 

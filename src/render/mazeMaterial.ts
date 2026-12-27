@@ -41,6 +41,9 @@ export function makeWorldUniforms(
     uCells: { value: cells },
     uPillarHalf: { value: (layout.pillars[0]?.size ?? 0) / 2 },
     uMacro: { value: makeMacroNoise() },
+    uTime: { value: 0 },
+    uEye: { value: new THREE.Vector3() },
+    uUnbend: { value: new THREE.Matrix2() },
     uStack: { value: stackVector(layout, atlas) },
     ...planLookup(layout),
   };
@@ -123,6 +126,14 @@ export const LIGHT_GLSL = /* glsl */ `
 `;
 
 const FRAGMENT_PARS = /* glsl */ `
+  // On a level that bends, everything is looked up by where it is on the plan
+  #ifdef HAS_BEND
+    uniform vec3 uEye;
+    uniform mat2 uUnbend;
+    #define EYE uEye
+  #else
+    #define EYE cameraPosition
+  #endif
   varying vec2 vLightUv;
   varying vec3 vWorldPos;
   uniform float uHaze;
@@ -159,7 +170,12 @@ const FRAGMENT_PARS = /* glsl */ `
       uniform float uSpill;
       // The flashlight, near enough: no shadows and no pattern
       float torch(vec3 p, vec3 n) {
-        vec3 to = uBeamPosition - p;
+        #ifdef HAS_BEND
+          vec2 held = uUnbend * (uBeamPosition.xz - cameraPosition.xz) + uEye.xz;
+          vec3 to = vec3(held.x, uBeamPosition.y, held.y) - p;
+        #else
+          vec3 to = uBeamPosition - p;
+        #endif
         float d = max(length(to), 0.3);
         to /= d;
         float cone = smoothstep(uBeam.y, mix(uBeam.y, 1.0, 0.7), dot(-to, uBeamDirection));
@@ -242,6 +258,10 @@ const METALNESS = /* glsl */ `
     #ifdef HAS_BELL
       totalEmissiveRadiance *= lightsOn(vWorldPos.xz);
     #endif
+    #ifdef MAZE_NEGATIVE
+      diffuseColor.rgb *= 1.0 - 0.97 * step(0.001, vPbr.z);
+      totalEmissiveRadiance = vec3(0.0);
+    #endif
   #endif
 `;
 
@@ -269,7 +289,7 @@ const MACRO = /* glsl */ `
     vec3 waterFacing = waterNormal(vWorldPos);
     vec3 waterGlow = vec3(0.0);
     {
-      vec3 toWater = vWorldPos - cameraPosition;
+      vec3 toWater = vWorldPos - EYE;
       float eye = length(toWater);
       diffuseColor.rgb = basinColor(vWorldPos, refract(toWater / eye, waterFacing, 1.0 / 1.33), eye, waterGlow);
     }
@@ -300,6 +320,17 @@ const BAKED = /* glsl */ `
         irradiance *= shimmer(vWorldPos, normalize((vec4(nonPerturbedNormal, 0.0) * viewMatrix).xyz));
       #endif
     #endif
+    #ifdef MAZE_NEGATIVE
+      // What light there is takes light away, the flashlight's most of all
+      vec3 torchlight = reflectedLight.directDiffuse / max(diffuseColor.rgb, vec3(0.02));
+      reflectedLight.directDiffuse = vec3(0.0);
+      reflectedLight.directSpecular = vec3(0.0);
+      // Lamps here are warm, so what they leave behind is cold. Not very.
+      irradiance = mix(irradiance, vec3(dot(irradiance, vec3(0.3, 0.6, 0.1))), 0.72);
+      irradiance = vec3(3.4, 3.3, 3.05) * uFade / (1.0 + 2.6 * irradiance * irradiance + 5.0 * torchlight);
+      irradiance *= 0.55 + 0.45 * min(bump / flat_, 1.4);
+      focus = 0.0;
+    #endif
     #ifdef MAZE_INK
       // Paper is as bright as paper is, all over
       irradiance = vec3(PI * uFade);
@@ -309,7 +340,7 @@ const BAKED = /* glsl */ `
     reflectedLight.directSpecular += beam * BRDF_GGX(dir, geometryViewDir, normal, material);
 
     #ifdef MAZE_REFLECT
-      vec3 viewDir = normalize(vWorldPos - cameraPosition);
+      vec3 viewDir = normalize(vWorldPos - EYE);
       vec3 bumped = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
       #ifdef MAZE_WATER
         vec3 mirror = reflect(viewDir, bumped);
@@ -349,14 +380,19 @@ const NORMAL = /* glsl */ `
 const FOG = /* glsl */ `
   #include <opaque_fragment>
   {
-    vec3 ray = vWorldPos - cameraPosition;
-    float dist = length(ray);
+    vec3 ray = vWorldPos - EYE;
+    float dist = length(vViewPosition);
     vec3 air = vec3(0.0);
-    if (uHaze > 0.0) {
+    #ifdef MAZE_MINIATURE
+      const bool hazy = false;
+    #else
+      bool hazy = uHaze > 0.0;
+    #endif
+    if (hazy) {
       float reach = min(dist, 26.0) / dist;
       float jitter = ditherNoise(gl_FragCoord.xy);
       for (int i = 0; i < 4; i++) {
-        vec3 q = cameraPosition + ray * (reach * (float(i) + jitter) * 0.25);
+        vec3 q = EYE + ray * (reach * (float(i) + jitter) * 0.25);
         // One read each: the second flicker channel is lost in the air anyway
         #ifdef HAS_STOREYS
           vec4 lit = textureLod(uLight0, lmAddress(toPlan(q), vec3(0.0, 1.0, 0.0)), 0.0);
@@ -395,6 +431,12 @@ export interface MazeMaterialOptions {
   bell?: boolean;
   /** Drawn, not lit. */
   ink?: boolean;
+  /** Light and dark have changed places. */
+  negative?: boolean;
+  /** The level, only smaller: the air in it isn't its own. */
+  miniature?: boolean;
+  /** The level isn't where its plan says. */
+  bend?: boolean;
   /** Multi-storey level. */
   storeys?: boolean;
   reflection?: {
@@ -434,6 +476,9 @@ export function makeMazeMaterial(o: MazeMaterialOptions): THREE.MeshStandardMate
   if (o.relief) defines.HAS_RELIEF = "";
   if (o.bell) defines.HAS_BELL = "";
   if (o.ink) defines.MAZE_INK = "";
+  if (o.bend) defines.HAS_BEND = "";
+  if (o.negative) defines.MAZE_NEGATIVE = "";
+  if (o.miniature) defines.MAZE_MINIATURE = "";
   if (o.storeys) Object.assign(defines, STACK_DEFINES);
   const uniforms: Record<string, THREE.IUniform> = { ...o.uniforms };
   if (o.reflection) {
@@ -465,6 +510,9 @@ export function makeMazeMaterial(o: MazeMaterialOptions): THREE.MeshStandardMate
         attribute vec2 lightUv;
         varying vec2 vLightUv;
         varying vec3 vWorldPos;
+        #ifdef HAS_BEND
+          attribute vec3 plan;
+        #endif
         #ifdef MAZE_PROPS
           attribute vec4 pbr;
           varying vec4 vPbr;
@@ -477,7 +525,11 @@ export function makeMazeMaterial(o: MazeMaterialOptions): THREE.MeshStandardMate
         "#include <begin_vertex>",
         /* glsl */ `#include <begin_vertex>
         vLightUv = lightUv;
-        vWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;
+        #ifdef HAS_BEND
+          vWorldPos = plan;
+        #else
+          vWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;
+        #endif
         #ifdef MAZE_PROPS
           vPbr = pbr;
         #endif

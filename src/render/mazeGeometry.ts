@@ -14,6 +14,10 @@ import { addDoorNumber, addLockers, addShop } from "./fronts";
 import { drawCorrections, drawWalls } from "./ink";
 import { doorNumber } from "../utils/doorUtils";
 import { type LightmapAtlas } from "./lightmapAtlas";
+import { Placement } from "../utils/warp";
+import { buildProp } from "./props";
+import { type V3 } from "../utils/frame";
+import { type Written } from "./lettering";
 import { sillOf, type MazeLayout, type WallSegment } from "./mazeLayout";
 
 /** Cells per merged block: small enough to cull, big enough to batch. */
@@ -34,6 +38,8 @@ export interface MazeGeometry {
   /** One for each of the layout's restless sites, in the same order. */
   partitions: THREE.BufferGeometry[];
   slides: Array<{ shell: THREE.BufferGeometry; flow: THREE.BufferGeometry }>;
+  /** Whatever has something written on it. */
+  labels: Written[];
 }
 
 export function buildMazeGeometry(
@@ -63,6 +69,21 @@ export function buildMazeGeometry(
   const doorLook = doorStyles(config);
   const pictureFrame = style(config.pictures?.frameColor ?? "#5a4030", 0.42);
   const pictures = make();
+  const labels: Written[] = [];
+  const signRandom = makeSeededRandom(seed ^ 0x516e);
+  const doorSegments = layout.segments.filter((s) => s.kind === "door");
+  // The same one every time
+  const ajar = config.ajar ? doorSegments[Math.floor(makeSeededRandom(seed ^ 0xa1a2)() * doorSegments.length)] : undefined;
+  const tints = new Map<string, PropStyle>();
+  /** A cell's own shade of something: 0 for its walls, 1 floor, 2 ceiling. */
+  const tinted = (base: PropStyle, x: number, z: number, which: 0 | 1 | 2): PropStyle => {
+    const tint = layout.tintAt?.(x, z)?.[which];
+    if (!tint) return base;
+    const key = `${which}${base.color.getHexString()}${tint}`;
+    let made = tints.get(key);
+    if (!made) tints.set(key, (made = { ...base, color: base.color.clone().multiply(new THREE.Color(tint)) }));
+    return made;
+  };
   // Walls carry on down to the water
   const foot = layout.water ? -WATER_DROP : 0;
 
@@ -93,7 +114,10 @@ export function buildMazeGeometry(
     const sill = sillOf(layout, segment);
     // Height of the floor that things fixed to the wall are standing over
     let ground = 0;
-    const wallStyle = segment.kind === "half" ? half : full;
+    const plainStyle = segment.kind === "half" ? half : full;
+    const [behindX, behindZ] = axis === "x" ? [line - 1, along] : [along, line - 1];
+    // The ends of it go with whichever side there is anything on
+    let wallStyle = tinted(plainStyle, ...(layout.tintAt?.(behindX, behindZ) ? [behindX, behindZ] : axis === "x" ? [line, along] : [along, line]) as [number, number], 0);
     const lines = axis === "x" ? nx : nz;
     const other = axis === "x" ? "z" : "x";
 
@@ -144,7 +168,9 @@ export function buildMazeGeometry(
       const ceilingHere = axis === "x" ? layout.ceilingAt(facing, along) : layout.ceilingAt(along, facing);
       const [fx, fz] = axis === "x" ? [facing, along] : [along, facing];
       // The rock around a tunnel is nobody's wall
-      if (layout.tunnelAt(fx, fz)) continue;
+      if (layout.tunnelAt(fx, fz) || layout.hidden?.(fx, fz)) continue;
+      wallStyle = tinted(plainStyle, fx, fz, 0);
+      const full = wallStyle;
       ground = layout.floorAt(fx, fz);
       const top = segment.kind === "half" ? sill + height : ceilingHere;
 
@@ -192,16 +218,47 @@ export function buildMazeGeometry(
         if (config.doorNumbers) {
           addDoorNumber(props, local, { axis, plane, side, mid, floor: ground }, doorNumber(seed, axis, line, along));
         }
-        addDoor(props, local, { axis, plane, side, mid, doorHalf, doorTop, hingeRoll, glowRoll, floor: ground }, doorLook);
+        addDoor(props, local, { axis, plane, side, mid, doorHalf, doorTop, hingeRoll, glowRoll, floor: ground }, doorLook, segment === ajar ? (build) => {
+          // Swung towards you on its hinges, about as far as a foot would hold it
+          const s = mid - (hingeRoll < 0.5 ? 1 : -1) * doorHalf;
+          const [hx, hz] = axis === "x" ? [plane, s] : [s, plane];
+          const angle = 0.55 * (hingeRoll < 0.5 ? 1 : -1) * side * (axis === "x" ? 1 : -1);
+          const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
+          props.placement = new Placement(cos, sin, hx - (cos * hx - sin * hz), hz - (sin * hx + cos * hz));
+          props.rigid = [hx, hz];
+          build(props);
+          props.placement = props.rigid = null;
+        } : undefined);
+        if (config.doorSigns) {
+          const { text, color = "#1c2f4a", ink = "#f4e9c8", lit = 1, size: [w, tall] = [0.9, 0.34] } = config.doorSigns;
+          const says = text[Math.floor(signRandom() * text.length)].replace(/%/g, () => String(1 + Math.floor(signRandom() * 48)));
+          const on = signRandom() < lit;
+          const y = Math.min(doorTop + 0.2, ceilingHere - ground - tall - 0.06);
+          const d = HALF_THICKNESS + 0.1;
+          const out = axis === "x" ? [side, 0] : [0, side];
+          const [px, pz] = axis === "x" ? [plane, mid] : [mid, plane];
+          // Stiff, as the lettering is, however the wall behind it goes
+          props.rigid = [px, pz];
+          local(props, mid - w / 2 - 0.03, mid + w / 2 + 0.03, y - 0.03, y + tall + 0.03, side * HALF_THICKNESS, side * (d - 0.004), style("#2a2c2e", 0.5, 0.3), side);
+          props.rigid = null;
+          labels.push({
+            text: says, ink, paper: color, lit: on, pivot: [px, pz],
+            corners: [[-w / 2, ground + y, d], [w / 2, ground + y, d], [w / 2, ground + y + tall, d], [-w / 2, ground + y + tall, d]],
+            placement: new Placement(out[1], -out[0], px, pz),
+          });
+        }
       }
 
       if (segment.kind === "full" && carvingRandom() < (config.carvings ?? 0)) {
         carve(walls, axis, face, side, mid, wallStyle, carvingRandom);
       }
 
-      if (segment.kind === "full" && (config.lockers || config.shops)) {
+      const faceKey = `${axis},${line},${along},${side}`;
+      const taken = layout.props?.faces.get(faceKey) ?? 0;
+      if (segment.kind === "full" && !taken && (config.lockers || config.shops)) {
         const roll = frontRandom();
         const face = { axis, plane, side, mid, width: cs - 2 * HALF_THICKNESS, floor: ground, height: ceilingHere - ground };
+        if (roll < (config.lockers ?? 0) + (config.shops ?? 0)) (layout.fronts ??= new Set()).add(faceKey);
         if (roll < (config.lockers ?? 0)) {
           addLockers(props, local, face, config.lockerColors ?? ["#5f7d86", "#4f6e78"], frontRandom);
         } else if (roll < (config.lockers ?? 0) + (config.shops ?? 0)) {
@@ -210,8 +267,13 @@ export function buildMazeGeometry(
       }
 
       // Framed pictures: each face rolls independently.
-      if (config.pictures && segment.kind === "full" && pictureRandom() < config.pictures.frequency) {
-        addPicture(props, pictures, local, { axis, plane, side, mid, width: cs, floor: ground }, pictureFrame, pictureRandom);
+      if (config.pictures && segment.kind === "full" && pictureRandom() < config.pictures.frequency && taken < 1.15) {
+        const hang = config.pictures.crowded ? 1 + Math.floor(pictureRandom() * 3.4) : 1;
+        // Side by side, each keeping to its own part of the wall
+        for (let i = 0; i < hang; i++) {
+          const width = cs / hang + (hang > 1 ? 0.75 : 0);
+          addPicture(props, pictures, local, { axis, plane, side, mid: mid + ((i + 0.5) / hang - 0.5) * (cs - 0.3), width, floor: ground }, pictureFrame, pictureRandom);
+        }
       }
     }
 
@@ -221,7 +283,8 @@ export function buildMazeGeometry(
       local(props, from - 0.06, to + 0.06, height, height + 0.08, -0.22, 0.22, cap);
     }
     if (segment.kind === "half") {
-      local(props, from - 0.02, to + 0.02, height, height + 0.035, -0.13, 0.13, cap);
+      if (config.wallTexture?.type === "surface" && config.wallTexture.material === "hedge") hedgeTop(walls, axis, plane, from, to, height, half);
+      else local(props, from - 0.02, to + 0.02, height, height + 0.035, -0.13, 0.13, cap);
     }
   }
 
@@ -244,8 +307,14 @@ export function buildMazeGeometry(
     // A shade thinner than the walls that stay put, so as to fit in between them
     const r = HALF_THICKNESS - 0.012;
     for (const side of [1, -1] as const) {
-      out.wallQuad(axis, plane + side * r, side, a - r, b + r, 0, h, full);
-      out.wallQuad(axis === "x" ? "z" : "x", side > 0 ? b + r : a - r, side, plane - r, plane + r, 0, h, full);
+      const tall = config.sky ? h / 2 : h;
+      out.wallQuad(axis, plane + side * r, side, a - r, b + r, 0, tall, full);
+      out.wallQuad(axis === "x" ? "z" : "x", side > 0 ? b + r : a - r, side, plane - r, plane + r, 0, tall, full);
+      if (config.sky && side > 0) {
+        const at = (s: number, d: number): [number, number] => (axis === "x" ? [plane + d, s] : [s, plane + d]);
+        const [p, q] = [at(a - r, -r), at(b + r, r)];
+        out.quad([[p[0], tall, q[1]], [q[0], tall, q[1]], [q[0], tall, p[1]], [p[0], tall, p[1]]], [0, 1, 0], full, [p[0], q[1], q[0], q[1], q[0], p[1], p[0], p[1]]);
+      }
     }
     return out.build();
   });
@@ -274,6 +343,30 @@ export function buildMazeGeometry(
     if (trim) props.box([p.x - r - 0.02, 0, p.z - r - 0.02], [p.x + r + 0.02, 0.11, p.z + r + 0.02], trim);
   }
 
+  for (const piece of layout.props?.pieces ?? []) {
+    const { labels: said } = buildProp(config, piece, chunkAt(piece.x, piece.z).props);
+    labels.push(...said.map((l) => ({ ...l, pivot: [piece.x, piece.z] as [number, number] })));
+  }
+  if (config.joists) {
+    const { every = 0.62, depth: deep = 0.16, color = "#7a6248" } = config.joists;
+    const roll = makeSeededRandom(seed ^ 0x7015);
+    const wood = [0.85, 1, 1.12].map((k) => {
+      const s = style(color, 0.95);
+      s.color.multiplyScalar(k);
+      return s;
+    });
+    for (let x = 0; x < nx; x++) for (let z = 0; z < nz; z++) {
+      if (layout.hidden?.(x, z)) continue;
+      const { props } = chunkAt((x + 0.5) * cs, (z + 0.5) * cs);
+      for (let i = 0; i < Math.floor(cs / every); i++) {
+        // Nobody measured these
+        const at = x * cs + (i + 0.5) * (cs / Math.floor(cs / every)) + (roll() - 0.5) * 0.1;
+        const low = deep * (0.8 + roll() * 0.4);
+        props.box([at - 0.025, h - low, z * cs], [at + 0.025, h, (z + 1) * cs], wood[Math.floor(roll() * 3)]);
+      }
+    }
+  }
+
   for (const f of fixtures) addFixture(chunkAt(f.position.x, f.position.z).props, f, cs, layout.ceilingAt(f.cell.x, f.cell.z));
 
   // Floor and ceiling: UVs in metres, like the walls
@@ -282,7 +375,7 @@ export function buildMazeGeometry(
   const floor = make();
   const floorStyle = style(config.floorColor, 1);
   const deck = (out: GeometryBuffer, x0: number, z0: number, x1: number, z1: number, y = 0) =>
-    out.quad([[x0, y, z1], [x1, y, z1], [x1, y, z0], [x0, y, z0]], [0, 1, 0], floorStyle, [x0, -z1, x1, -z1, x1, -z0, x0, -z0]);
+    out.quad([[x0, y, z1], [x1, y, z1], [x1, y, z0], [x0, y, z0]], [0, 1, 0], tinted(floorStyle, Math.floor(x0 / cs + 0.01), Math.floor(z0 / cs + 0.01), 1), [x0, -z1, x1, -z1, x1, -z0, x0, -z0]);
   let water: GeometryBuffer | null = null;
   if (layout.water) {
     addPoolSides(layout, layout.water, chunkAt, full);
@@ -307,13 +400,13 @@ export function buildMazeGeometry(
   const ceiling = make();
   const ceilingStyle = style(config.ceilingColor, 1);
   const slab = (x0: number, z0: number, x1: number, z1: number, y: number) =>
-    ceiling.quad([[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1]], [0, -1, 0], ceilingStyle, [x0, z0, x1, z0, x1, z1, x0, z1]);
+    ceiling.quad([[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1]], [0, -1, 0], tinted(ceilingStyle, Math.floor(x0 / cs + 0.01), Math.floor(z0 / cs + 0.01), 2), [x0, z0, x1, z0, x1, z1, x0, z1]);
   if (config.sky) {
     // Nothing up there
-  } else if (layout.maxHeight === h) slab(0, 0, w, d, h);
+  } else if (layout.maxHeight === h && !layout.tintAt) slab(0, 0, w, d, h);
   else {
     for (let x = 0; x < nx; x++) {
-      for (let z = 0; z < nz; z++) if (!layout.cavernAt(x, z)) slab(x * cs, z * cs, (x + 1) * cs, (z + 1) * cs, layout.ceilingAt(x, z));
+      for (let z = 0; z < nz; z++) if (!layout.cavernAt(x, z) && !layout.hidden?.(x, z)) slab(x * cs, z * cs, (x + 1) * cs, (z + 1) * cs, layout.ceilingAt(x, z));
     }
   }
 
@@ -328,6 +421,7 @@ export function buildMazeGeometry(
     caverns: caverns.map((r) => r.build()),
     slides,
     partitions,
+    labels,
   };
 }
 
@@ -519,12 +613,14 @@ function layDeck(layout: MazeLayout, sheet: boolean, add: (x0: number, z0: numbe
   const [nx, nz, square] = [layout.nx * scale, layout.nz * scale, layout.cellSize / scale];
   const height = (i: number, j: number) => layout.floorAt(Math.floor(i / scale), Math.floor(j / scale));
   const done = new Uint8Array(nx * nz);
-  const free = (i: number, j: number) => !done[j * nx + i] && (scale === 1 || water!.depth[j * nx + i] === 0);
+  const cell = (v: number) => Math.floor(v / scale);
+  const free = (i: number, j: number) => !done[j * nx + i] && !layout.pit?.(cell(i), cell(j)) && !layout.hidden?.(cell(i), cell(j)) && (scale === 1 || water!.depth[j * nx + i] === 0);
   for (let j = 0; j < nz; j++) {
     for (let i = 0; i < nx; i++) {
       if (!free(i, j)) continue;
       const y = height(i, j);
-      const same = (a: number, b: number) => free(a, b) && height(a, b) === y;
+      const tint = layout.tintAt?.(cell(i), cell(j));
+      const same = (a: number, b: number) => free(a, b) && height(a, b) === y && layout.tintAt?.(cell(a), cell(b)) === tint;
       let i1 = i + 1;
       while (i1 < nx && same(i1, j)) i1++;
       let j1 = j + 1;
@@ -631,5 +727,31 @@ function carve(
         block(s, s + 0.2, 0.55 + row * 0.75, 0.73 + row * 0.75, 0.06 + random() * 0.04);
       }
     }
+  }
+}
+
+/** Nobody has been along with the shears for a while. */
+function hedgeTop(out: GeometryBuffer, axis: "x" | "z", plane: number, from: number, to: number, height: number, s: PropStyle) {
+  // Where two of them meet they have to agree, so all of it depends only on the place
+  const wild = (a: number, b: number, k: number) =>
+    Math.sin(a * 5.1 + b * 3.7 + k) * 0.5 + Math.sin(a * 11.3 - b * 7.9 + k * 2.3) * 0.3 + Math.sin(a * 23.7 + b * 17.1 + k * 3.1) * 0.2;
+  const [long, round] = [18, 6];
+  const at = (i: number, j: number): [number, number, number] => {
+    const [t, a] = [from + ((to - from) * i) / long, (Math.PI * j) / round];
+    const over = 0.17 + 0.05 * wild(t, plane, 1 + j * 0.7);
+    const d = Math.cos(a) * over;
+    const y = height - 0.12 + Math.sin(a) * (0.26 + 0.16 * wild(t, plane + d, 0)) + (j === 0 || j === round ? 0.05 * wild(t, plane, 9 + j) : 0);
+    return axis === "x" ? [plane + d, y, t] : [t, y, plane + d];
+  };
+  const side = axis === "x" ? 1 : -1;
+  for (let i = 0; i < long; i++) for (let j = 0; j < round; j++) {
+    const c = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)] as [V3, V3, V3, V3];
+    if (side > 0) c.reverse();
+    const [u, v] = [0, 1, 2].map((k) => [c[1][k] - c[0][k], c[3][k] - c[0][k]]).reduce<[number[], number[]]>((o, [p, q]) => [[...o[0], p], [...o[1], q]], [[], []]);
+    const n: V3 = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    const size = Math.hypot(...n) || 1;
+    const out1 = Math.cos((Math.PI * (j + 0.5)) / round) > 0 ? 1 : -1;
+    const lit: V3 = axis === "x" ? [out1, 0, 0] : [0, 0, out1];
+    out.quad(c, [n[0] / size, n[1] / size, n[2] / size], s, c.flatMap((p) => [axis === "x" ? p[2] : p[0], p[1] + (axis === "x" ? p[0] : p[2]) - plane]), lit);
   }
 }

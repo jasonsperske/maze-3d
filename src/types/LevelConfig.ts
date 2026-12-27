@@ -101,7 +101,9 @@ export type SurfaceMaterialName =
   | "ceramic"
   | "popcorn"
   | "grass"
-  | "paper";
+  | "paper"
+  | "hedge"
+  | "snow";
 
 export type SurfaceTextureSpec = {
   type: "surface";
@@ -185,6 +187,7 @@ export interface PoolsConfig {
   lit?: number;             // 0-1 chance a basin has lamps under the water, default 0;
                             // several times likelier where the ceiling lights are out
   floods?: number;          // ankle-deep stretches with walls standing in them, default 6
+  everywhere?: boolean;     // ankle-deep all over, except at the doors
   color?: string;           // what the water does to white light, default "#74e0e0"
   murk?: number;            // how quickly it does it, default 1; at 6 you can't see your feet
 }
@@ -237,6 +240,7 @@ export interface LayersConfig {
   darkSize?: [number, number]; // size range of those pockets, in cells, default [6, 12]
   furniture?: number;          // 0–1 chance a cell with a free wall is furnished, default 0.3
   woodColor?: string;          // banisters, caps and furniture, default honey oak
+  railColor?: string;          // what holds the banisters up, default painted white
 }
 
 // Partitions that aren't where you left them. A share of the walls, and of the gaps
@@ -254,6 +258,82 @@ export interface BellConfig {
   every?: number; // seconds from one bell to the next, default 120
   dark?: number;  // how long it stays dark, in seconds, default 25
 }
+
+// Bends the whole of a single-storey level, so that hallways curve and no two are
+// quite as wide as each other. Doors, saved positions and collision stay on the plan.
+export interface BendConfig {
+  curve?: number;            // how far lanes lean at the steepest, metres per metre, default 0.35
+  length?: number;           // metres from one bend to the next, default 30
+  uneven?: number;           // 0-1 how much lanes vary in width, default 0.2
+  scale?: [number, number];  // stretches the level, default [1, 1]; [0.5, 1] halves the width of what runs along z
+  period?: number;           // bends repeat after this many cells, for levels that do too
+  // Cells where nothing bends: x, z, width, depth. It comes back over the next few metres.
+  still?: [number, number, number, number];
+}
+
+// Rooms drawn over a generated maze, one letter to a cell. "#" is nothing at all, "."
+// is whatever was generated. Cells with the same letter are one room, and there are
+// walls between letters. Not with `layers`, `tiers`, `tunnels` or `restless`.
+export interface PlanConfig {
+  rows: string[];
+  at?: [number, number];            // cell the first letter of the first row goes in
+  open?: string[];                  // "AB": no wall anywhere between these two
+  gaps?: string[];                  // "AB" or "AB3": one way through, or three
+  unseen?: string[];                // "AB": no way through, and nothing there to see
+  loose?: string;                   // letters that keep the walls that were generated in them
+  doors?: string[];                 // "x,z,side", the only doors outside the loose parts
+  heights?: Record<string, number>; // ceilings, in metres
+  dark?: string;                    // letters without ceiling lights
+  tints?: Record<string, string>;   // multiplies the colour of walls, floor and ceiling
+  start?: [number, number, number?]; // cell, and which way to face
+}
+
+// Things standing about. `kinds` says how common each is next to the others.
+export interface PropsConfig {
+  kinds?: Record<string, number>;
+  walls?: number;    // 0-1 chance that a free stretch of wall has something against it, default 0.3
+  middles?: number;  // 0-1 chance that a cell has something standing in the middle, default 0.05
+  colors?: string[]; // upholstery, shells, spines: whatever comes in colours
+  woodColor?: string;
+  // Things in particular places: kind, x and z in metres, degrees, and a number from 0 to 1 to vary it
+  place?: Array<[kind: string, x: number, z: number, turn?: number, roll?: number]>;
+}
+
+// What it says over, or beside, every door.
+export interface DoorSignsConfig {
+  text: string[]; // taken at random; "%" is a number
+  color?: string;
+  ink?: string;
+  lit?: number;   // 0-1 share that are switched on, default 1
+  size?: [number, number]; // metres
+}
+
+// A train. It stops along the `edge` row of a plan, and any door there is only one while it does.
+export interface TrainConfig {
+  line: number;   // grid line the edge of the platform is on; the track is on its north side
+  from: number;   // cells the platform runs between
+  to: number;
+  every?: number; // seconds between trains, default 60
+  color?: string;
+}
+
+// Lift cars that are all the same car: cell of each one. Doors open to the north.
+export interface ElevatorConfig {
+  cars: Array<[number, number]>;
+  names?: string[];
+}
+
+// Walk far enough and you are where you were. `wrap` moves the player back this many
+// cells along z between `from` and `to`. `rooms` are the corners of 9 by 9 copies of a
+// room, any of which can come after any other; those in `out` turn up only after a while.
+export interface LoopConfig {
+  wrap?: { from: number; to: number };
+  rooms?: Array<[number, number]>;
+  out?: number[];
+  after?: number;
+}
+
+export type SoundName = "pool" | "cough" | "tumble" | "hum" | "rails" | "wind" | "tannoy";
 
 export interface LevelConfig {
   // Visuals
@@ -368,7 +448,8 @@ export interface LevelConfig {
 
   // Framed pictures hung on wall faces. `frequency` is the 0–1 probability
   // per face of each full-height plain wall (doors and half-walls are skipped).
-  pictures?: { frequency: number; frameColor?: string };
+  // `crowded` hangs up to four on each.
+  pictures?: { frequency: number; frameColor?: string; crowded?: boolean };
 
   // 0–1 chance that a plain wall is lined with lockers, or has a closed shop in it.
   lockers?: number;
@@ -379,6 +460,54 @@ export interface LevelConfig {
   // Brass numbers on every door. They are not in order.
   doorNumbers?: boolean;
 
+  // Curves (see BendConfig). Not with `layers`, `tiers`, `tunnels` or `slides`.
+  bend?: BendConfig;
+
+  // Rooms drawn by hand (see PlanConfig).
+  plan?: PlanConfig;
+
+  // Furniture and other things on the floor (see PropsConfig). Not with `layers`.
+  props?: PropsConfig;
+
+  doorSigns?: DoorSignsConfig;
+
+  // 0-1 chance that a plain wall is glass blocks with something bright behind it.
+  glassBlocks?: number;
+  // 0-1 chance that a plain wall has a window in it, with the night going past.
+  trainWindows?: number;
+
+  // One door in the level is always open a little.
+  ajar?: boolean;
+
+  // Metres the player has to keep their head down by.
+  stoop?: number;
+  // Bare joists under the ceiling: how far apart, how deep, and what colour.
+  joists?: { every?: number; depth?: number; color?: string };
+
+  // The floor moves underfoot. On a screen, not in a headset.
+  sway?: number;
+
+  // Lights that go out around the player, within this many metres.
+  shy?: number;
+
+  // Light is dark and dark is light.
+  negative?: boolean;
+
+  // A ticket number on every "display", always one less than the one you have.
+  queue?: { every?: number };
+
+  // Snow in the air, and footprints in what has fallen. Some are ahead of you.
+  snow?: { amount?: number; footprints?: boolean };
+
+  train?: TrainConfig;
+  elevator?: ElevatorConfig;
+  loop?: LoopConfig;
+
+  // The level itself, this many times smaller, at x, z and a height, with a light where you are.
+  model?: { x: number; z: number; y: number; scale: number };
+
+  sounds?: SoundName[];
+
   // Walls that move (see RestlessConfig).
   restless?: RestlessConfig;
 
@@ -387,7 +516,8 @@ export interface LevelConfig {
 
   // Open to the night instead of having a ceiling. Every wall without a door in it
   // is a fence half of `wallHeight` tall. Not with `layers`, `tiers` or `chambers`.
-  sky?: { color: string };
+  // The stars hang in rows; `scattered` lets go of them, and `stars` is how many there are (1).
+  sky?: { color: string; scattered?: boolean; stars?: number };
 
   // Drawn rather than built: no light or shade, and every edge in ink. `corrections`
   // is the 0–1 share of open edges with a crossed-out wall across them, which is

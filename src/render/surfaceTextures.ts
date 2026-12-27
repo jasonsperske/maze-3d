@@ -390,6 +390,52 @@ const MATERIALS: Record<SurfaceMaterialName, string> = {
       return s;
     }`,
 
+  // Clipped, but not lately. Leaves in clumps, and black gaps between them.
+  hedge: /* glsl */ `
+    Surface surface(vec2 uv) {
+      Surface s;
+      float n = floor(uTile * 15.0);
+      float best = 0.0, tone = 0.0, vein = 0.0;
+      // Leaves lying over one another, every way up, the deeper ones darker
+      for (int k = 0; k < 6; k++) {
+        float m = n + float(k) * 4.0;
+        vec2 p = uv * m, c = floor(p);
+        for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) {
+          vec2 id = c + vec2(float(i), float(j));
+          vec2 key = mod(id, m) + float(k) * 61.0;
+          float r = hash(key);
+          vec2 o = p - id - vec2(hash(key + 7.0), hash(key + 13.0));
+          float a = r * 6.2832;
+          o = mat2(cos(a), sin(a), -sin(a), cos(a)) * o;
+          float across = abs(o.y) / (0.30 * (1.0 - pow(abs(o.x) / 0.72, 1.7)) + 0.001);
+          float in_ = step(abs(o.x), 0.70) * (1.0 - smoothstep(0.80, 1.0, across));
+          float up = in_ * (0.28 + 0.13 * float(k) + 0.10 * hash(key + 3.0)) * (0.82 + 0.18 * o.x);
+          if (up > best) { best = up; tone = hash(key + 5.0); vein = smoothstep(0.16, 0.0, across) * 0.35 + 0.15 * step(0.0, o.y); }
+        }
+      }
+      float clump = fbm(uv + 0.3, 5.0);
+      float deep = smoothstep(0.28, 0.62, clump);
+      s.color = mix(uC0, uC1, clamp(tone * 0.8 + clump * 0.4 - 0.1, 0.0, 1.0)) * (0.05 + 1.25 * best * best) * (0.35 + 0.75 * deep) * (1.0 + vein);
+      float dead = smoothstep(0.66, 0.78, fbm(uv + 0.7, 7.0)) * uWear;
+      s.color = mix(s.color, uC2 * (0.25 + 0.8 * best), dead);
+      s.height = best * 0.022 + clump * 0.07;
+      s.rough = 0.82;
+      return s;
+    }`,
+
+  // Fallen since it was last walked on.
+  snow: /* glsl */ `
+    Surface surface(vec2 uv) {
+      Surface s;
+      float drift = fbm(uv, 3.0), lump = fbm(uv + 0.4, 11.0), grain = fbm(uv, 90.0);
+      s.color = mix(uC1, uC0, clamp(drift * 0.9 + lump * 0.4 - 0.15, 0.0, 1.0)) * (0.94 + 0.08 * grain);
+      float through = smoothstep(0.70, 0.80, fbm(uv + 0.6, 8.0) + grain * 0.08) * uWear;
+      s.color = mix(s.color, uC2, through);
+      s.height = drift * 0.05 + lump * 0.018 + grain * 0.0016 - through * 0.01;
+      s.rough = 0.9;
+      return s;
+    }`,
+
   // A page out of an exercise book: ruled in blue, and put down on something wet once.
   paper: /* glsl */ `
     Surface surface(vec2 uv) {
@@ -569,6 +615,8 @@ const DEFAULT_CELLS: Record<SurfaceMaterialName, [number, number]> = {
   popcorn: [1, 1],
   grass: [1, 1],
   paper: [12, 12],
+  hedge: [1, 1],
+  snow: [1, 1],
 };
 
 export interface SurfaceTextures {
