@@ -240,7 +240,7 @@ export function buildMazeGeometry(
           build(props);
           props.placement = props.rigid = null;
         } : undefined, {
-          count: layout.tally?.(axis, line, along) ?? 0, seed: tallySeed(axis, line, along), bulge: bulgeOf(axis, plane, side, mid, doorHalf),
+          count: layout.tally?.(axis, line, along) ?? 0, seed: tallySeed(axis, line, along), from: layout.origin?.(axis, line, along), bulge: bulgeOf(axis, plane, side, mid, doorHalf),
         });
         if (config.doorSigns) {
           const { text, color = "#1c2f4a", ink = "#f4e9c8", lit = 1, size: [w, tall] = [0.9, 0.34] } = config.doorSigns;

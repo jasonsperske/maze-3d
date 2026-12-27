@@ -172,7 +172,7 @@ export function buildStackGeometry(
     const doorHalf = cs * 0.1;
     const cut = (doorHalf * cs) / length; // as wide in the bent wall as the door is
     const doorTop = clear * 0.8;
-    const tally = { count: layout.tally?.(axis, line, along, s) ?? 0, seed: tallySeed(axis, line, along, s) };
+    const tally = { count: layout.tally?.(axis, line, along, s) ?? 0, seed: tallySeed(axis, line, along, s), from: layout.origin?.(axis, line, along, s) };
     const [hingeRoll, glowRoll] = kind === "door" ? [decor(), decor()] : [0, 0];
 
     for (const side of [1, -1] as const) {
@@ -185,7 +185,17 @@ export function buildStackGeometry(
       // Nobody sees the walls a diagonal has shut away
       const [sx, sz] = CORNERS[stack.corner(...cell, s)];
       if (upright && (axis === "x" ? sx : sz) === -side) continue;
-      const settled = warp.place(...((axis === "x" ? [face, mid] : [mid, face]) as [number, number]), axis === "x" ? [0, 1] : [1, 0]);
+      const spot = (d: number, at: number): [number, number] => (axis === "x" ? [d, at] : [at, d]);
+      const hung = (d: number) => warp.place(...spot(d, mid), axis === "x" ? [0, 1] : [1, 0]);
+      const settled = hung(face);
+      // How far the back of the door on the other side comes through this one
+      const through = (half: number) => {
+        const beyond = hung(plane - side * HALF_THICKNESS);
+        return Math.max(...[-half, half].map((s) => {
+          const [x, z] = settled.inverse(...beyond.point(...spot(plane, mid + s)));
+          return ((axis === "x" ? x : z) - plane) * side;
+        }));
+      };
       const holed = (h0: number, h1: number, sill: number, head: number) => {
         walls.wallQuad(axis, face, side, from, h0, y, y + wallTop, wall);
         walls.wallQuad(axis, face, side, h1, to, y, y + wallTop, wall);
@@ -206,11 +216,11 @@ export function buildStackGeometry(
         const raised: LocalBox = (out, s0, s1, y0, y1, d0, d1, st, facing) => local(out, s0, s1, y0 + sill, y1 + sill, d0, d1, st, facing);
         holed(mid - (h * cs) / length, mid + (h * cs) / length, sill, sill + top);
         rigid(settled, [props], () =>
-          addDoor(props, raised, { axis, plane, side, mid, doorHalf: h, doorTop: top, hingeRoll: decor(), glowRoll: decor() * 0.6, floor: y + sill }, doorLook, undefined, tally));
+          addDoor(props, raised, { axis, plane, side, mid, doorHalf: h, doorTop: top, hingeRoll: decor(), glowRoll: decor() * 0.6, floor: y + sill }, doorLook, undefined, { ...tally, through: through(h) }));
       } else if (kind === "door") {
         holed(mid - cut, mid + cut, 0, doorTop);
         rigid(settled, [props], () =>
-          addDoor(props, local, { axis, plane, side, mid, doorHalf, doorTop, hingeRoll, glowRoll, floor: y }, doorLook, undefined, tally));
+          addDoor(props, local, { axis, plane, side, mid, doorHalf, doorTop, hingeRoll, glowRoll, floor: y }, doorLook, undefined, { ...tally, through: through(doorHalf) }));
       } else if (opening) {
         const h0 = a + (opening.centre - opening.half) * cs;
         const h1 = a + (opening.centre + opening.half) * cs;

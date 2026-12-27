@@ -54,6 +54,9 @@ function deadZone(value: number): number {
   return Math.sign(value) * scaled;
 }
 
+/** Seconds of walking in one frame, at most: half a metre, which is less than the depth of a door or a wall. */
+const LONGEST_STEP = 0.1;
+
 export function FirstPersonController({
   maze,
   cellSize,
@@ -746,7 +749,10 @@ export function FirstPersonController({
     }
   };
 
-  useFrame((_, delta, frame) => {
+  useFrame((_, elapsed, frame) => {
+    // After a stall, carry on from where they were. All of it in one step is far enough to miss a door, and the wall it's in.
+    const delta = Math.min(elapsed, LONGEST_STEP);
+
     // Handle keyboard object detection (? key)
     if ((window as any).pendingDetection) {
       const detectionInfo = (window as any).pendingDetection;

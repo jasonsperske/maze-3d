@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { type LevelConfig } from "../types/LevelConfig";
-import { chalkFor, drawTally } from "./chalk";
+import { chalkFor, drawName, drawTally, nameHeight } from "./chalk";
 import { type GeometryBuffer, type PropStyle } from "./geometryBuffer";
 
 /** Things fixed to walls, shared by every kind of level. */
@@ -15,6 +15,8 @@ export const style = (color: string, roughness: number, metalness = 0): PropStyl
 
 const BRASS = style("#9a7b3f", 0.35, 0.8);
 const STEEL = style("#3a3a38", 0.4, 0.7);
+/** The back of a door, which gets no light. */
+const SHADE = style("#000000", 1);
 const CANVAS = style("#ffffff", 1);
 
 /**
@@ -39,8 +41,12 @@ interface WallSpot {
 export interface Tally {
   count: number;
   seed: number;
+  /** The floor the door last opened from. */
+  from?: string;
   /** On a curved wall a door is as straight as ever: how far its middle is out from the curve. */
   bulge?: number;
+  /** Where a wall curves hard, the back of the door on its other side comes this far through. */
+  through?: number;
 }
 
 export interface DoorLook {
@@ -102,20 +108,26 @@ export function addDoor(
       }
     }
     if (tally?.count) {
-      const chalk = chalkFor(door);
-      const [middle, stile] = [Math.min(1.3, doorTop * 0.6), w0 + 0.1];
+      const { through = 0 } = tally;
+      const chalk = through > 0.03 ? chalkFor(door, SHADE) : look.plain ? chalkFor(panel) : chalkFor(door, panel);
+      const stile = doorHalf - 0.114;
       // On the panels where there are panels, and on what stands proud of them where there isn't
       const upright = (x: number) => !look.plain && Math.abs(x) < 0.04;
-      const raised = (x: number, y: number) => upright(x) || (!look.plain && (mid + x < stile || (y > y1 * 0.44 && y < y1 * 0.44 + 0.13)));
+      const raised = (x: number, y: number) => upright(x) || (!look.plain && (Math.abs(x) > stile || y > y1 - 0.12 || (y > y1 * 0.44 && y < y1 * 0.44 + 0.13)));
       const bulge = tally.bulge === undefined ? 0 : tally.bulge + 0.002;
-      drawTally(tally.count, tally.seed, (x0, x1, y0, y1) => {
+      const at = (middle: number) => (x0: number, x1: number, y0: number, y1: number) => {
         // The strip up the middle is narrow enough to follow the wall. Nothing else on the door does.
         const out = upright((x0 + x1) / 2) ? Math.max(0, bulge) : bulge;
-        const on = (raised((x0 + x1) / 2, middle + (y0 + y1) / 2) ? proud : slab) + side * out;
+        const panels = side * Math.max(0.03, through + 0.002);
+        const on = (raised((x0 + x1) / 2, middle + (y0 + y1) / 2) ? proud : panels) + side * out;
         // Read left to right from in front of the door
         const [s0, s1] = (axis === "x") === (side > 0) ? [mid - x1, mid - x0] : [mid + x0, mid + x1];
         local(props, s0, s1, middle + y0, middle + y1, on, on + side * 0.0015, chalk, side);
-      });
+      };
+      props.only = axis === "x" ? [side, 0, 0] : [0, 0, side];
+      drawTally(tally.count, tally.seed, at(Math.min(1.3, doorTop * 0.6)));
+      if (tally.from) drawName(tally.from, tally.seed, at(nameHeight(doorTop)));
+      props.only = null;
     }
     const hinge = hingeRoll < 0.5 ? 1 : -1;
     const knobS = mid + hinge * (doorHalf - 0.07);

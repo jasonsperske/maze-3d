@@ -11,7 +11,7 @@ import { FlashlightContext } from "../hooks/useFlashlight";
 import { buildMazeLayout } from "../render/mazeLayout";
 import { makeSeededRandom } from "../utils/seededRandom";
 import { storeMazeData, listMazeDoors, numberOf, wallOf } from "../utils/doorUtils";
-import { countArrival, countDoor, readTally } from "../utils/doorTally";
+import { countArrival, countDoor, leaveFloor, readOrigins, readTally, takeLeft } from "../utils/doorTally";
 import { apiDoorCollision } from "../handlers/apiDoorCollision";
 import { type DoorCollisionContext } from "../handlers/types";
 import { type LevelConfig } from "../types/LevelConfig";
@@ -360,17 +360,24 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
   // Read again on the way back in: a page left through a door can be shown as it was
   const [visit, setVisit] = useState(0);
   useEffect(() => {
-    const onShow = (e: PageTransitionEvent) => { if (e.persisted) setVisit((n) => n + 1); };
+    const onShow = (e: PageTransitionEvent) => { 
+      if (!e.persisted) return;
+      takeLeft(); // They never got anywhere
+      setVisit((n) => n + 1);
+    };
     window.addEventListener("pageshow", onShow);
     return () => window.removeEventListener("pageshow", onShow);
   }, []);
-  const tally = useMemo(() => {
+  const { tally, origin } = useMemo(() => {
     void visit;
     // First, so that the stroke is there by the time they turn round
     countArrival(seed, doorList);
-    const counts = readTally(seed);
-    const walls = new Map(doorList.flatMap((d) => (counts[d.id] ? [[[...wallOf(d), d.storey ?? 0].join(), counts[d.id]] as const] : [])));
-    return (axis: "x" | "z", line: number, along: number, storey = 0) => walls.get([axis, line, along, storey].join()) ?? 0;
+    const byWall = <T,>(marks: Record<string, T>) => {
+      const walls = new Map(doorList.flatMap((d) => (marks[d.id] ? [[[...wallOf(d), d.storey ?? 0].join(), marks[d.id]] as const] : [])));
+      return (axis: "x" | "z", line: number, along: number, storey = 0) => walls.get([axis, line, along, storey].join());
+    };
+    const counts = byWall(readTally(seed));
+    return { tally: (...wall: Parameters<typeof counts>) => counts(...wall) ?? 0, origin: byWall(readOrigins(seed)) };
   }, [doorList, seed, visit]);
 
   const handleDoorCollision = useCallback(
@@ -383,6 +390,7 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
         doorId,
       };
       countDoor(seed, doorId);
+      leaveFloor();
       apiDoorCollision(doorPosition, wallNormalAngle, context);
     },
     [seed, playerPosition, doorIdMap]
@@ -441,11 +449,12 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
 
   const layout = useMemo(
     () => {
-      if (stack) return Object.assign(buildStackLayout(stack, config.layers?.woodColor), { tally });
+      if (stack) return Object.assign(buildStackLayout(stack, config.layers?.woodColor), { tally, origin });
       const layout = buildMazeLayout(maze, cellSize, wallHeight, seed, config, pillars, mapData?.doors, plan?.ceilings ?? chambers?.ceilings, arches, relief, plan);
       if (config.pools && start) layout.water = makePools(layout, seed ^ 0x9001, config.pools, chambers?.rooms ?? [], start, dark);
       if (config.slides && chambers) layout.slides = makeSlides(layout, seed ^ 0x51de, config.slides, chambers.rooms);
       layout.tally = tally;
+      layout.origin = origin;
       layout.restless = restless;
       if (config.bend && !relief && !config.slides) layout.bend = new Bend(seed ^ 0xbe4d, config.bend, cellSize);
       if (config.props) layout.props = placeProps(layout, seed ^ 0x9209, config, start, plan);
@@ -461,7 +470,7 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
       layout.live = makeLive(layout, config, seed);
       return layout;
     },
-    [stack, maze, cellSize, wallHeight, seed, config, pillars, mapData, chambers, relief, arches, restless, start, dark, plan, tally]
+    [stack, maze, cellSize, wallHeight, seed, config, pillars, mapData, chambers, relief, arches, restless, start, dark, plan, tally, origin]
   );
 
   const flashlight = useMemo(
