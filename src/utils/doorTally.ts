@@ -56,9 +56,9 @@ function wipe(seed: string): void {
   localStorage.setItem(SEED_KEY, seed);
 }
 
-/** What the lift would call this floor: "12 hotel". Its number too, because there are two houses. */
+/** What the lift would call this floor: "12 hotel", even if it isn't really. Its number too, because there are two houses. */
 function floorName(): string | null {
-  const [, level, name] = window.location.pathname.match(/^\/(?:level\/([^/]+)|map)\/([^/]+)/) ?? [];
+  const [, level, name] = window.location.pathname.match(/^\/(?:(?:level|sinister)\/([^/]+)|map)\/([^/]+)/) ?? [];
   if (!name) return null;
   try {
     return [level, decodeURIComponent(name)].filter(Boolean).join(" ").replace(/[-_\s]+/g, " ");

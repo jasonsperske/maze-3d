@@ -256,7 +256,7 @@ const METALNESS = /* glsl */ `
     metalnessFactor = vPbr.y;
     totalEmissiveRadiance = vColor.rgb * (vPbr.z * uFade * (vPbr.w < 0.5 ? 1.0 : (vPbr.w < 1.5 ? uFlick.x : uFlick.y)));
     #ifdef HAS_BELL
-      totalEmissiveRadiance *= lightsOn(vWorldPos.xz);
+      if (vPbr.w > -0.5) totalEmissiveRadiance *= lightsOn(vWorldPos.xz);
     #endif
     #ifdef MAZE_NEGATIVE
       diffuseColor.rgb *= 1.0 - 0.97 * step(0.001, vPbr.z);
@@ -451,6 +451,16 @@ export interface MazeMaterialOptions {
     pillars: boolean;
     chambers: boolean;
   };
+}
+
+/** The same, only you can see through it. */
+export function seeThrough(material: THREE.Material, opacity: number): THREE.Material {
+  const copy = material.clone();
+  // None of this is copied
+  Object.assign(copy, { defines: { ...(material as THREE.Material & { defines?: Record<string, string> }).defines }, transparent: true, opacity, depthWrite: false });
+  copy.onBeforeCompile = material.onBeforeCompile;
+  copy.customProgramCacheKey = material.customProgramCacheKey;
+  return copy;
 }
 
 /**

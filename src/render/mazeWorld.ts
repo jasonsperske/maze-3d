@@ -417,7 +417,7 @@ export class MazeWorld {
     if (this.restless) this.rearrange(this.restless, camera, delta);
     if (this.water) this.stir(this.water, this.eye, Math.max(delta, 1e-3));
     this.shy?.update(this.time, Math.min(delta, 0.1), this.eye);
-    this.live?.({ time: this.time, delta: Math.min(delta, 0.1), eye: this.eye, facing: camera.getWorldDirection(this.facing) });
+    this.live?.({ time: this.time, delta: Math.min(delta, 0.1), eye: this.eye, facing: camera.getWorldDirection(this.facing), headset: gl.xr.isPresenting });
     this.mote?.at(camera.getWorldPosition(this.facing));
     for (const { material, color } of this.lit) material.color.copy(color).multiplyScalar(this.uniforms.uFade.value);
     this.uniforms.uFade.value = THREE.MathUtils.smoothstep(this.time, 0.1, FADE_SECONDS);

@@ -52,7 +52,7 @@ function tone(ctx: BaseAudioContext, at: number, length: number, from: number, t
   o.stop(at + length + 0.05);
 }
 
-type Event = "ding" | "train" | "lift";
+type Event = "ding" | "train" | "lift" | "scrape" | "caught" | "twitch";
 
 const VOICES: Record<SoundName | Event, (ctx: BaseAudioContext, t: number) => void> = {
   // Somebody swimming a length, a long way off, and the room they are doing it in
@@ -82,6 +82,17 @@ const VOICES: Record<SoundName | Event, (ctx: BaseAudioContext, t: number) => vo
   tannoy: (ctx, t) => {
     // The chime before an announcement. There is no announcement.
     [523, 659, 784].forEach((f, i) => tone(ctx, t + i * 0.38, 1.3, f, f * 0.998, 0.014));
+  },
+  // Plaster on a floor, and then not
+  scrape: (ctx, t) => {
+    breath(ctx, t, 0.28, "bandpass", 420, 260, 1.6, 0.05, 0.3);
+    breath(ctx, t + 0.2, 0.12, "lowpass", 160, 90, 1, 0.07, 0.05);
+  },
+  // Something turning further than it was meant to
+  twitch: (ctx, t) => breath(ctx, t, 0.05 + Math.random() * 0.04, "bandpass", 1500 + Math.random() * 1400, 700, 5, 0.11, 0.05),
+  caught: (ctx, t) => {
+    breath(ctx, t, 0.5, "lowpass", 300, 70, 0.8, 0.22, 0.04);
+    tone(ctx, t, 1.6, 74, 38, 0.09);
   },
   ding: (ctx, t) => [988, 784].forEach((f, i) => tone(ctx, t + i * 0.28, 1.2, f, f * 0.998, 0.03)),
   train: (ctx, t) => {

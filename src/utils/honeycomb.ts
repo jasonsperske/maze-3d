@@ -430,6 +430,32 @@ export class Walker {
     this.at = settle(mul(this.at, turn([0, 1, 0], angle)), this.face);
   }
 
+  /** Somewhere else altogether. */
+  put({ cell, face, at }: Standing) {
+    this.cell = cell;
+    this.face = face;
+    this.at = settle(at, face);
+    this.height = this.climbed();
+    this.lean = shift(0, 0, 0);
+    this.changes++;
+  }
+
+  /** How far to turn to face somewhere, in this cube's terms. Left is positive. */
+  bearing(to: V4): number {
+    const [x, z] = [dot(to, column(this.at, 0)), dot(to, column(this.at, 2))];
+    return Math.hypot(x, z) < 1e-6 ? 0 : Math.atan2(-x, -z);
+  }
+
+  /** Metres from the line straight up the middle of the floor to the edge shared with `s`. */
+  astray(s: number): number {
+    return Math.abs(this.from(s)[1]);
+  }
+
+  /** Somewhere on the line straight up from their feet, this many metres up, whichever way they are leaning. */
+  above(metres: number): V4 {
+    return column(mul(this.stood(), shift(0, metres / this.comb.scale, 0)), 3);
+  }
+
   /** Feet on the stairs, and leaning. */
   body(): M4 {
     return mul(this.stood(), this.lean);
