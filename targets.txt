@@ -37,3 +37,6 @@
 36/negative
 37/same-room
 38/relativity
+sinister/38/relativity
+sinister/21/gallery
+sinister/14/second-bell

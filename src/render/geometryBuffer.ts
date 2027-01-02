@@ -12,8 +12,8 @@ export interface PropStyle {
   metalness?: number;
   /** Emitted radiance as a multiple of `color`. */
   emissive?: number;
-  /** Which flicker channel dims the emission (0 = steady). */
-  flicker?: 0 | 1 | 2;
+  /** Which flicker channel dims the emission (0 = steady, -1 = steady, and not off the mains). */
+  flicker?: -1 | 0 | 1 | 2;
 }
 
 /**

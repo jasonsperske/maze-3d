@@ -291,7 +291,7 @@ export function drawMarks(face: number, m: number, count: number, name: string |
 /** Somebody. In metres from between their feet, facing −z, in pieces that swing. */
 export function drawFigure(m: number) {
   const point = ([x, y, z]: Vec3): V4 => column(shift(x / m, y / m, z / m), 3);
-  const piece = (profile: Array<[y: number, rx: number, rz: number]>, [cx, cz]: [number, number], tone: number) => {
+  const piece = (profile: Array<[y: number, rx: number, rz: number]>, [cx, cz]: [number, number], tone: number, first = 0, last = profile.length - 1) => {
     const out = new Drawing(new THREE.Vector3(0.45, 0.65, 0.6).normalize(), 1);
     const N = 20;
     const round = (t: number, k: number): Vec3 => {
@@ -299,7 +299,7 @@ export function drawFigure(m: number) {
       const [, rx, rz] = profile[k];
       return [Math.cos(t) / Math.max(rx, 0.02) * 0.1, -(x1 + z1 - x0 - z0) / (y1 - y0) * 0.5, Math.sin(t) / Math.max(rz, 0.02) * 0.1];
     };
-    for (let k = 0; k < profile.length - 1; k++) {
+    for (let k = first; k < last; k++) {
       const [[y0, x0, z0], [y1, x1, z1]] = [profile[k], profile[k + 1]];
       for (let i = 0; i < N; i++) {
         const [a, b] = [i, i + 1].map((n) => (n / N) * 2 * Math.PI);
@@ -312,15 +312,19 @@ export function drawFigure(m: number) {
     return out.build();
   };
   // No faces, and no hands either: they were never drawn
-  const body = piece([
+  const whole: Array<[y: number, rx: number, rz: number]> = [
     [0.86, 0.13, 0.1], [0.98, 0.165, 0.115], [1.12, 0.15, 0.105], [1.28, 0.185, 0.12], [1.4, 0.2, 0.115], [1.47, 0.13, 0.08], [1.5, 0.055, 0.055],
     [1.55, 0.05, 0.055], [1.57, 0.06, 0.07], [1.63, 0.083, 0.1], [1.7, 0.085, 0.102], [1.76, 0.066, 0.08], [1.795, 0.03, 0.035], [1.8, 0, 0],
-  ], [0, 0], 0.82);
+  ];
+  const neck = 7;
   const limb = (x: number, top: number, bottom: number, wide: number) => piece([
     [top, wide * 0.6, wide * 0.6], [top - 0.05, wide, wide], [(top + bottom) / 2, wide * 0.72, wide * 0.75], [bottom + 0.12, wide * 0.55, wide * 0.6], [bottom + 0.04, wide * 0.62, wide], [bottom, wide * 0.5, wide * 0.8],
   ], [x, 0], 0.72);
   return {
-    body,
+    // Rounded off inside the head, for when that isn't on straight
+    body: piece([...whole.slice(0, neck + 1), [1.59, 0.048, 0.053], [1.62, 0.03, 0.033], [1.635, 0, 0]], [0, 0], 0.82),
+    /** It turns on the top of the neck. */
+    head: { geometry: piece(whole, [0, 0], 0.82, neck), from: whole[neck][0] },
     /** Each with how high it hangs from, and which way it swings. */
     limbs: [
       { geometry: limb(-0.085, 0.92, 0, 0.082), from: 0.9, swing: 1 }, { geometry: limb(0.085, 0.92, 0, 0.082), from: 0.9, swing: -1 },

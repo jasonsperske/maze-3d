@@ -23,11 +23,12 @@ function copyIndexForTargets(): Plugin {
         .filter((l: string) => l && !l.startsWith('#'))
 
       for (const target of targets) {
-        // each line: "level/seed"  e.g. "0/house" or "1/cave"
-        const dest = path.resolve(__dirname, 'dist/level', target, 'index.html')
+        // each line: "level/seed"  e.g. "0/house" or "1/cave", or "sinister/level/seed"
+        const page = target.startsWith('sinister/') ? target : `level/${target}`
+        const dest = path.resolve(__dirname, 'dist', page, 'index.html')
         fs.mkdirSync(path.dirname(dest), { recursive: true })
         fs.writeFileSync(dest, html)
-        console.log(`  copied index.html → dist/level/${target}/index.html`)
+        console.log(`  copied index.html → dist/${page}/index.html`)
       }
     },
   }

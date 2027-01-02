@@ -106,6 +106,9 @@ export function FirstPersonController({
   const currentPosition = useRef(position.clone());
   const fall = useRef(standing());
   const fade = useRef(0);
+  const heldYaw = useRef(0);
+  const blink = useRef(0);
+  const wasHeld = useRef(false);
   // Metres the player is standing below the deck, in a pool
   const sink = useRef(0);
   const swell = useRef(0);
@@ -552,6 +555,33 @@ export function FirstPersonController({
       return;
     }
 
+    // Whatever has hold of them takes the rig along. It stays put in front of them, whatever goes past.
+    const held = live?.held();
+    if (held) {
+      withdrawDoor();
+      const [hx, hz] = curve ? curve.point(headWorld.x, headWorld.z) : [headWorld.x, headWorld.z];
+      // Turned to face it in the dark, and then turned with it
+      if (!wasHeld.current) blink.current = 1;
+      rotateRigAroundHead(origin, held.yaw - (wasHeld.current ? heldYaw.current : yaw), hx, hz);
+      origin.position.x += held.world[0] - hx;
+      origin.position.z += held.world[1] - hz;
+      origin.position.y = EYE_HEIGHT + held.lift - camera.matrix.elements[13];
+      origin.updateMatrixWorld();
+      heldYaw.current = held.yaw;
+      wasHeld.current = true;
+      [currentPosition.current.x, currentPosition.current.z] = held.plan;
+      lastLegalHead.current.set(held.plan[0], 0, held.plan[1]);
+      onPositionChange(currentPosition.current);
+      euler.current.set(0, held.yaw, 0);
+      onRotationChange?.(euler.current);
+      return;
+    }
+    if (wasHeld.current) {
+      wasHeld.current = false;
+      origin.position.y = 0;
+      origin.updateMatrixWorld();
+    }
+
     // Down a slide it is the rig that rides, so that leaning and looking about work as
     // they do anywhere else. No being thrown about, and the horizon stays level.
     board(headWorld.x, headWorld.z, camera.matrix.elements[13]);
@@ -731,6 +761,7 @@ export function FirstPersonController({
   useFrame((_, elapsed, frame) => {
     // After a stall, carry on from where they were. All of it in one step is far enough to miss a door, and the wall it's in.
     const delta = Math.min(elapsed, LONGEST_STEP);
+    blink.current = Math.max(0, blink.current - delta / 0.45);
 
     // Handle keyboard object detection (? key)
     if ((window as any).pendingDetection) {
@@ -834,6 +865,30 @@ export function FirstPersonController({
       }
     }
 
+    const held = live?.held();
+    if (held) {
+      withdrawDoor();
+      euler.current.setFromQuaternion(camera.quaternion);
+      const turn = wasHeld.current ? held.yaw - heldYaw.current : 0;
+      euler.current.y += Math.atan2(Math.sin(turn), Math.cos(turn));
+      if (held.time < 0.7) {
+        // Made to look at it. After that they can look where they like.
+        const off = held.yaw - euler.current.y;
+        const k = 1 - Math.exp(-9 * delta);
+        euler.current.y += Math.atan2(Math.sin(off), Math.cos(off)) * k;
+        euler.current.x -= euler.current.x * k;
+      }
+      camera.quaternion.setFromEuler(euler.current);
+      onRotationChange?.(euler.current.clone());
+      heldYaw.current = held.yaw;
+      wasHeld.current = true;
+      [currentPosition.current.x, currentPosition.current.z] = held.plan;
+      camera.position.set(held.world[0], currentPosition.current.y + held.lift, held.world[1]);
+      onPositionChange(currentPosition.current);
+      return;
+    }
+    wasHeld.current = false;
+
     if (slideDown(delta)) {
       withdrawDoor();
       camera.position.copy(currentPosition.current);
@@ -927,6 +982,7 @@ export function FirstPersonController({
     <>
       <XROrigin ref={originRef} />
       {(stack || layout.relief) && <ScreenFade amount={fade} />}
+      {live && <ScreenFade amount={blink} />}
     </>
   );
 }

@@ -11,6 +11,15 @@ const CIRCUIT = 3;
 /** How long the lights take to come back, all together. */
 const RETURN = 0.9;
 
+const darkFor = (config: BellConfig) => config.dark ?? 25;
+const roundOf = (config: BellConfig) => Math.max(config.every ?? 120, SPREAD + darkFor(config) + RETURN + 5);
+
+/** Whether every light is out. */
+export function isOut(config: BellConfig, time: number): boolean {
+  const since = time % roundOf(config);
+  return time >= roundOf(config) && since > SPREAD && since < SPREAD + darkFor(config);
+}
+
 /**
  * Lights that go out one corridor at a time when the bell goes, the furthest first.
  * What is baked stays baked: this is how much of it to show, cell by cell.
@@ -30,8 +39,8 @@ export class Bell {
 
   constructor(layout: MazeLayout, config: BellConfig) {
     this.layout = layout;
-    this.dark = config.dark ?? 25;
-    this.every = Math.max(config.every ?? 120, SPREAD + this.dark + RETURN + 5);
+    this.dark = darkFor(config);
+    this.every = roundOf(config);
     const { nx, nz } = layout;
     this.data = new Uint8Array(nx * nz).fill(255);
     this.texture = new THREE.DataTexture(this.data, nx, nz, THREE.RedFormat);

@@ -47,6 +47,7 @@ const FRAGMENT = /* glsl */ `
   uniform float uScale;
   uniform vec3 uFog;
   uniform float uFogDensity;
+  uniform float uAlpha;
   uniform float uTorch;
   uniform vec3 uTorchFrom;
   uniform vec3 uTorchTo;
@@ -112,7 +113,7 @@ const FRAGMENT = /* glsl */ `
       tone = clamp(tone, 0.0, 1.0);
       vec3 colour = mix(vec3(0.022, 0.02, 0.019), vec3(0.8, 0.765, 0.675), tone * tone * 0.75 + tone * 0.25);
       colour = mix(colour, colour * vec3(1.0, 0.52, 0.25) * 0.8, vInk.y);
-      float alpha = 1.0;
+      float alpha = uAlpha;
     #endif
 
     if (uTorch > 0.0) {
@@ -128,15 +129,17 @@ const FRAGMENT = /* glsl */ `
   }
 `;
 
-export function makeHoneycombMaterial(scale: number, fog: { color: string; density: number }, marks?: THREE.Texture): THREE.ShaderMaterial {
+export function makeHoneycombMaterial(scale: number, fog: { color: string; density: number }, marks?: THREE.Texture, alpha = 1): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     vertexShader: VERTEX,
     fragmentShader: FRAGMENT,
     defines: marks ? { MARKS: "" } : {},
-    transparent: !!marks,
+    transparent: !!marks || alpha < 1,
+    depthWrite: alpha === 1,
     uniforms: {
       ...torchUniforms,
       uScale: { value: scale },
+      uAlpha: { value: alpha },
       uFog: { value: new THREE.Color(fog.color) },
       uFogDensity: { value: fog.density },
       ...(marks ? { uMarks: { value: marks } } : {}),

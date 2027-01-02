@@ -38,7 +38,6 @@ import { applyOpenPlan, type Pillar } from "../utils/openPlan";
 interface MazeGameProps {
   config: LevelConfig;
   // Random-mode props (used when mapData is absent):
-  level?: string;
   seed?: string;
   // Map-mode props: when set, use a pre-parsed ASCII map and skip generation.
   mapName?: string;
@@ -52,7 +51,7 @@ const DESKTOP_ONLY = ["immersive-vr", "immersive-ar", "inline"] as const;
 
 const MAZE_SIZE: [number, number] = [25, 25];
 
-export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: MazeGameProps) {
+export function MazeGame({ config, seed: seedProp, mapName, mapData }: MazeGameProps) {
   // Camera rotation lives in a ref, not state: the controller reports it on
   // every mousemove (hundreds/sec on fast mice), and pushing a fresh Euler
   // into state re-rendered the whole component tree per event — visible as
@@ -80,7 +79,6 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
 
   const cellSize = 4;
   const wallHeight = config.wallHeight ?? 3;
-  const isMapMode = !!mapData;
 
   const { seed, initialPosition, initialRotation } = useMemo(() => {
     const urlParams = new URLSearchParams(window.location.search);
@@ -234,12 +232,9 @@ export function MazeGame({ config, level, seed: seedProp, mapName, mapData }: Ma
       position: { x: playerPosition.x, y: playerPosition.y, z: playerPosition.z },
       rotation: { x: rotation.x, y: rotation.y, z: rotation.z },
     };
-    const path = isMapMode
-      ? `/map/${mapName}`
-      : `/level/${level}/${seedProp}`;
-    const url = `${window.location.origin}${path}?hash=${btoa(JSON.stringify(state))}`;
+    const url = `${window.location.origin}${window.location.pathname}?hash=${btoa(JSON.stringify(state))}`;
     window.location.href = url;
-  }, [seed, playerPosition, level, seedProp, mapName, isMapMode]);
+  }, [seed, playerPosition]);
 
   const letThereBeLight = useCallback((factor: number = 1) => {
     setFlashlightIntensity(factor);

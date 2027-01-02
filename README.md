@@ -427,6 +427,29 @@ One letter to a cell, laid over the maze. `#` is nothing at all, and `.` is what
 
 Not with `layers`, `tiers`, `tunnels` or `restless`.
 
+### Levels that are not what they look like
+
+A file in `public/static/sinister/` holds only what is different about the level with the same number. The rest comes from `public/static/level/`, and so do the walls and the doors. It is at `/sinister/<level>/<seed>`, with the seed of the original, and in `targets.txt` as `sinister/<level>/<seed>`. The chalk on a door calls it by the original's name. backrooms.zone only sends people there who have asked for Flickering or deeper.
+
+What is wrong with it goes in `sinister`. Anybody caught is picked up, carried somewhere else in the same level, and put down. They are held facing whoever has them, which gives them something to look at that isn't moving. Except for its head. Nothing else is lost.
+
+| Field | Default | Description |
+|---|---|---|
+| `provoked.speed` | `3.1` | On `hyperbolic` levels, people the flashlight touches come after you: metres a second. You walk at 4 |
+| `provoked.memory` | `25` | Seconds they go on for without being lit again |
+| `statues.moves` | | `"unseen"`: once noticed, they move whenever you can't see them. `"dark"`: they move while the lights are out after the `bell`, except in the beam of a flashlight |
+| `statues.count` | `4` | How many |
+| `statues.speed` | `3` | Metres a second. You walk at 5 |
+| `statues.color` | `"#dedad0"` | |
+
+Everybody is slower in a headset, them included. `statues` don't work with `layers`, `tiers`, `tunnels` or `restless`.
+
+| URL | What I noticed |
+|---|---|
+| `/sinister/38/relativity` | The hall of staircases, a little darker than I remember. I put my light on one of the people. I shouldn't have |
+| `/sinister/21/gallery` | The gallery, with some figures in it that aren't on plinths. They are very still while I'm looking |
+| `/sinister/14/second-bell` | The school. There is somebody in the corridor who doesn't leave when the bell goes |
+
 ### Bundled examples
 
 | Level | URL | Description |

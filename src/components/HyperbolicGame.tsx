@@ -19,7 +19,6 @@ const DESKTOP_ONLY = ["immersive-vr", "immersive-ar", "inline"] as const;
 
 interface HyperbolicGameProps {
   config: LevelConfig;
-  level: string;
   seed: string;
 }
 
@@ -35,7 +34,7 @@ function readState() {
 }
 
 /** MazeGame, for a level that isn't in ordinary space. */
-export function HyperbolicGame({ config, level, seed: seedName }: HyperbolicGameProps) {
+export function HyperbolicGame({ config, seed: seedName }: HyperbolicGameProps) {
   const [visit, setVisit] = useState(0);
   const { seed, comb, player, pitch } = useMemo(() => {
     void visit;
@@ -60,6 +59,9 @@ export function HyperbolicGame({ config, level, seed: seedName }: HyperbolicGame
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [toggle]);
 
+  // They don't come round still holding it up
+  const handleCaught = useCallback(() => setTorch(0), []);
+
   const handleDoor = useCallback((door: HoneycombDoor) => {
     const { position, rotation } = toState(comb, player);
     countDeparture(seed, door.id);
@@ -75,7 +77,7 @@ export function HyperbolicGame({ config, level, seed: seedName }: HyperbolicGame
       },
       saveState: () => {
         const hash = btoa(JSON.stringify({ seed, ...toState(comb, player, pitch.current) }));
-        window.location.href = `${window.location.origin}/level/${level}/${seedName}?hash=${hash}`;
+        window.location.href = `${window.location.origin}${window.location.pathname}?hash=${hash}`;
       },
       loadState: () => {
         setVisit((n) => n + 1);
@@ -94,7 +96,7 @@ export function HyperbolicGame({ config, level, seed: seedName }: HyperbolicGame
     };
     Object.assign(window, helpers);
     return () => Object.keys(helpers).forEach((name) => Reflect.deleteProperty(window, name));
-  }, [comb, doorList, level, pitch, player, seed, seedName]);
+  }, [comb, doorList, pitch, player, seed]);
 
   const proximity = useRef(0.5);
   return (
@@ -113,7 +115,7 @@ export function HyperbolicGame({ config, level, seed: seedName }: HyperbolicGame
           </IfInSessionMode>
           <ambientLight intensity={1.5} />
           <DoorHandle toggle={toggle} />
-          <HyperbolicWorld comb={comb} player={player} pitch={pitch} seed={seed} config={config} marks={marks} torch={torch} onDoor={handleDoor} />
+          <HyperbolicWorld comb={comb} player={player} pitch={pitch} seed={seed} config={config} marks={marks} torch={torch} onDoor={handleDoor} onCaught={handleCaught} />
         </XR>
       </Canvas>
       <DoorPrompt />

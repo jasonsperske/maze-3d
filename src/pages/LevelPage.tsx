@@ -5,10 +5,11 @@ import { useLevelConfig } from "../hooks/useLevelConfig";
 interface LevelPageProps {
   level: string;
   seed: string;
+  sinister?: boolean;
 }
 
-export function LevelPage({ level, seed }: LevelPageProps) {
-  const { config, status, error } = useLevelConfig(level);
+export function LevelPage({ level, seed, sinister }: LevelPageProps) {
+  const { config, status, error } = useLevelConfig(level, sinister);
 
   if (status === "loading") {
     return (
@@ -26,6 +27,6 @@ export function LevelPage({ level, seed }: LevelPageProps) {
     );
   }
 
-  if (config.hyperbolic) return <HyperbolicGame config={config} level={level} seed={seed} />;
-  return <MazeGame config={config} level={level} seed={seed} />;
+  if (config.hyperbolic) return <HyperbolicGame config={config} seed={seed} />;
+  return <MazeGame config={config} seed={seed} />;
 }

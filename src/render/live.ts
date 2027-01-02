@@ -9,6 +9,7 @@ import { chalkFor, drawName, drawTally, tallySeed } from "./chalk";
 import { write } from "./lettering";
 import { type MazeLayout } from "./mazeLayout";
 import { Sounds, play } from "./sounds";
+import { Statues } from "./statues";
 
 /** What a moving part has to draw with. */
 export interface Stage {
@@ -28,6 +29,20 @@ export interface Moment {
   eye: THREE.Vector3;
   /** Which way they are looking. */
   facing: THREE.Vector3;
+  headset: boolean;
+}
+
+/** Somebody being carried. They can look about, and that's all. */
+export interface Held {
+  /** Where their eyes are, on the plan and in the world. */
+  plan: [number, number];
+  world: [number, number];
+  /** Which way to look to see what has them, in the world. */
+  yaw: number;
+  /** Seconds since it picked them up. */
+  time: number;
+  /** Metres off the ground. */
+  lift: number;
 }
 
 /** Something in a level that doesn't stay as it was built. */
@@ -36,6 +51,8 @@ export interface LivePart {
   blocks?(x: number, z: number, fromX: number, fromZ: number): boolean;
   /** Puts the player somewhere else, if that's what it does. */
   move?(x: number, z: number): [number, number] | undefined;
+  /** Where the player is being held, if something has hold of them. */
+  held?(): Held | undefined;
   /**
    * Makes what there is to see of it, and returns what keeps that up to date. A level can be
    * drawn more than once, so what was made belongs to that and not to the part.
@@ -47,7 +64,7 @@ const IDENTITY = new Placement(1, 0, 0, 0);
 const PLAIN = { plan: (x: number, z: number): [number, number] => [x, z] };
 
 /** A mesh of its own, built around the origin, lit as if it stood at (x, z). */
-function part(stage: Stage, x: number, z: number, build: (b: Builder) => void): THREE.Mesh {
+export function part(stage: Stage, x: number, z: number, build: (b: Builder) => void): THREE.Mesh {
   // Nothing about it is bent until it's put somewhere
   const out = new GeometryBuffer({ ...stage.layout, bend: undefined }, stage.atlas);
   const b = new Builder(0, IDENTITY, PLAIN, out, false, false);
@@ -65,7 +82,7 @@ function part(stage: Stage, x: number, z: number, build: (b: Builder) => void): 
 }
 
 /** Where something standing at a point on the plan, facing `placement`, is in the world. */
-function whereabouts(layout: MazeLayout, x: number, z: number, placement = new Placement(1, 0, x, z)): THREE.Matrix4 {
+export function whereabouts(layout: MazeLayout, x: number, z: number, placement = new Placement(1, 0, x, z)): THREE.Matrix4 {
   const carrier = layout.bend?.carry(x, z) ?? IDENTITY;
   const at = carrier.point(...placement.point(0, 0));
   const right = carrier.direction(...placement.direction(1, 0));
@@ -894,6 +911,12 @@ export class Live {
       if (to) return to;
     }
   }
+  held(): Held | undefined {
+    for (const p of this.parts) {
+      const held = p.held?.();
+      if (held) return held;
+    }
+  }
   build(stage: Stage): (now: Moment) => void {
     const views = this.parts.flatMap((p) => p.build?.(stage) ?? []);
     return (now) => views.forEach((update) => update(now));
@@ -909,6 +932,7 @@ export function makeLive(layout: MazeLayout, config: LevelConfig, seed: number):
   if (config.snow?.footprints) parts.push(new Footprints(layout, seed ^ 0xf007));
   if (config.snow) parts.push(new Snowfall(config.snow.amount ?? 1));
   if (config.trainWindows || config.glassBlocks) parts.push(new Panes(layout, config, seed ^ 0x91a5));
+  if (config.sinister?.statues) parts.push(new Statues(layout, config.sinister.statues, config.bell, seed ^ 0x57a7));
   if (config.sounds?.length) {
     const sounds = new Sounds(config.sounds);
     parts.push({ build: () => ({ time }) => sounds.update(time) });

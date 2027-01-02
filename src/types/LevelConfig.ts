@@ -349,6 +349,30 @@ export interface HyperbolicConfig {
   figures?: number; // other people (0)
 }
 
+/**
+ * What's wrong with a level that looks like another one. Only for files in `static/sinister`,
+ * which hold what is different about the level they share a number with. Whoever is caught
+ * is carried somewhere else in the level and put down, and everything has settled down again.
+ */
+export interface SinisterConfig {
+  /** On hyperbolic levels: anybody the flashlight touches comes after whoever is holding it. */
+  provoked?: {
+    speed?: number;  // metres a second (3.1), and 0.6 of that in a headset
+    memory?: number; // seconds they go on for without being lit again (25)
+  };
+  /**
+   * Figures standing about. Not with `layers`, `tiers`, `tunnels` or `restless`.
+   * "unseen": once noticed, they move whenever they're out of sight. "dark": they move
+   * while the lights are out after the `bell`, except in the flashlight's beam.
+   */
+  statues?: {
+    moves: "unseen" | "dark";
+    count?: number; // 4
+    speed?: number; // metres a second (3), and 0.6 of that in a headset
+    color?: string;
+  };
+}
+
 export interface LevelConfig {
   // Visuals
   wallColor: string;
@@ -542,6 +566,8 @@ export interface LevelConfig {
   // stairs and doors, and of everything else here uses only `fog`, `flashlight`,
   // `exposure`, `bloom`, `shader` and `shaderOptions`.
   hyperbolic?: HyperbolicConfig;
+
+  sinister?: SinisterConfig;
 
   // Post-processing shader applied over the whole canvas, e.g. "vhs"
   shader?: string;
